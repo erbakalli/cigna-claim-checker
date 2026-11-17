@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+vendor/kantime-engine/build/
+.local/
+* - Claims Output/
+
+# Private reports, diagnostics, credentials and browser state
+*.xlsx
+*.xls
+*.csv
+*.log
+*.sqlite*
+*.db
+*.zip
+.env
+.env.*
+**/profiles/
+**/portal-profile.json

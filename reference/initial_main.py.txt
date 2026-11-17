@@ -1,0 +1,168 @@
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+from datetime import datetime
+
+
+class ClaimCheckerApp(tk.Tk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title("Claim Checker")
+        self.geometry("900x660")
+        self.minsize(760, 560)
+
+        self.input_path: Path | None = None
+        self.input_label = tk.StringVar(value="No input selected")
+        self.portal_status = tk.StringVar(value="Not configured")
+        self.batch_size = tk.IntVar(value=1)
+
+        self._configure_style()
+        self._build_ui()
+        self._log("Ready. Choose an input file to begin.")
+
+    def _configure_style(self) -> None:
+        style = ttk.Style(self)
+        if "vista" in style.theme_names():
+            style.theme_use("vista")
+        style.configure("Title.TLabel", font=("Segoe UI", 20, "bold"))
+        style.configure("Section.TLabelframe.Label", font=("Segoe UI", 10, "bold"))
+        style.configure("Primary.TButton", font=("Segoe UI", 10, "bold"))
+        style.configure("Status.TLabel", foreground="#8a4b08")
+
+    def _build_ui(self) -> None:
+        content = ttk.Frame(self, padding=22)
+        content.pack(fill="both", expand=True)
+
+        header = ttk.Frame(content)
+        header.pack(fill="x", pady=(0, 18))
+        ttk.Label(header, text="Claim Checker", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            header,
+            text="Review claim results from your selected input file.",
+        ).pack(anchor="w", pady=(4, 0))
+
+        input_frame = ttk.LabelFrame(
+            content, text="Input", style="Section.TLabelframe", padding=14
+        )
+        input_frame.pack(fill="x", pady=(0, 12))
+        input_frame.columnconfigure(0, weight=1)
+        ttk.Label(input_frame, text="Input file").grid(row=0, column=0, sticky="w")
+        ttk.Button(input_frame, text="Choose File", command=self._choose_input).grid(
+            row=0, column=1, padx=(12, 0)
+        )
+        ttk.Label(
+            input_frame,
+            textvariable=self.input_label,
+            wraplength=700,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+        settings_frame = ttk.LabelFrame(
+            content, text="Search settings", style="Section.TLabelframe", padding=14
+        )
+        settings_frame.pack(fill="x", pady=(0, 12))
+        ttk.Label(settings_frame, text="Claims per batch").grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Spinbox(
+            settings_frame,
+            from_=1,
+            to=1000,
+            width=8,
+            textvariable=self.batch_size,
+        ).grid(row=0, column=1, sticky="w", padx=(12, 20))
+        ttk.Label(settings_frame, text="Portal").grid(row=0, column=2, sticky="w")
+        ttk.Label(
+            settings_frame, textvariable=self.portal_status, style="Status.TLabel"
+        ).grid(row=0, column=3, sticky="w", padx=(8, 0))
+
+        actions = ttk.Frame(content)
+        actions.pack(fill="x", pady=(0, 12))
+        ttk.Button(actions, text="Open Browser", command=self._portal_not_configured).pack(
+            side="left"
+        )
+        self.start_button = ttk.Button(
+            actions,
+            text="Start Automation",
+            style="Primary.TButton",
+            command=self._automation_not_configured,
+            state="disabled",
+        )
+        self.start_button.pack(side="left", padx=(8, 0))
+        self.stop_button = ttk.Button(
+            actions, text="End Automation", command=self._stop_not_running, state="disabled"
+        )
+        self.stop_button.pack(side="left", padx=(8, 0))
+
+        output_frame = ttk.LabelFrame(
+            content, text="Output", style="Section.TLabelframe", padding=14
+        )
+        output_frame.pack(fill="x", pady=(0, 12))
+        ttk.Label(
+            output_frame,
+            text=(
+                "The standard 34-column Claims output is defined. Input mapping "
+                "and export will be connected after the new input and portal are defined."
+            ),
+            wraplength=800,
+        ).pack(anchor="w")
+
+        log_frame = ttk.LabelFrame(
+            content, text="Activity log", style="Section.TLabelframe", padding=10
+        )
+        log_frame.pack(fill="both", expand=True)
+        self.log_text = tk.Text(log_frame, height=10, wrap="word", state="disabled")
+        log_scrollbar = ttk.Scrollbar(
+            log_frame, orient="vertical", command=self.log_text.yview
+        )
+        self.log_text.configure(yscrollcommand=log_scrollbar.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        log_scrollbar.pack(side="right", fill="y")
+
+    def _choose_input(self) -> None:
+        selected = filedialog.askopenfilename(
+            title="Choose input file",
+            filetypes=[("All files", "*.*")],
+        )
+        if not selected:
+            return
+
+        self.input_path = Path(selected)
+        self.input_label.set(str(self.input_path))
+        self.start_button.configure(state="normal")
+        self._log(f"Input selected: {self.input_path.name}")
+
+    def _portal_not_configured(self) -> None:
+        self._log("Browser not opened: the new portal has not been configured.")
+        messagebox.showinfo(
+            "Portal not configured",
+            "The new portal connection will be added after its details are provided.",
+            parent=self,
+        )
+
+    def _automation_not_configured(self) -> None:
+        if self.input_path is None:
+            messagebox.showwarning(
+                "Input required", "Choose an input file first.", parent=self
+            )
+            return
+        self._log("Automation not started: input mapping and portal search are pending.")
+        messagebox.showinfo(
+            "Setup pending",
+            "No claim search has been run. The new input format and portal flow "
+            "must be connected first.",
+            parent=self,
+        )
+
+    def _stop_not_running(self) -> None:
+        self._log("No automation is currently running.")
+
+    def _log(self, message: str) -> None:
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", f"[{timestamp}] {message}\n")
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+
+if __name__ == "__main__":
+    ClaimCheckerApp().mainloop()
