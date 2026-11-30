@@ -18,9 +18,16 @@ class PortalConfigurationTests(unittest.TestCase):
     def test_invalid_settings_are_rejected(self):
         for settings in (PortalSettings(search_url="javascript:alert(1)"),
                          PortalSettings(search_url="https://user:secret@host/path"),
-                         PortalSettings(batch_size=0), PortalSettings(browser_mode="unknown")):
+                         PortalSettings(batch_size=0), PortalSettings(browser_mode="unknown"),
+                         PortalSettings(processing_mode='invalid')):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 settings.validate()
+
+    def test_old_settings_default_to_row_by_row(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings.json'
+            path.write_text('{"batch_size": 10}', encoding='utf-8')
+            self.assertEqual(load_settings(path).processing_mode, 'Row by row')
 
     def test_corrupt_settings_report_error_without_overwriting(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -29,6 +36,16 @@ class PortalConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Could not read"):
                 load_settings(path)
             self.assertEqual(path.read_text(), "broken")
+
+    def test_removed_patient_mode_migrates_without_losing_preferences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings.json'
+            path.write_text('{"processing_mode": "By patient", "batch_size": 25}', encoding='utf-8')
+            settings = load_settings(path)
+            self.assertEqual(settings.processing_mode, 'Row by row')
+            self.assertEqual(settings.batch_size, 25)
+            save_settings(settings, path)
+            self.assertNotIn('By patient', path.read_text(encoding='utf-8'))
 
     def test_separate_profile_uses_engine_with_cigna_isolation(self):
         with tempfile.TemporaryDirectory() as directory:

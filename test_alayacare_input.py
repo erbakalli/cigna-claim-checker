@@ -47,6 +47,27 @@ class AlayaCareInputTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Row 2"):
                     read_alayacare(path)
 
+    def test_claim_column_is_found_by_header_and_same_dos_rows_stay_separate(self):
+        for claim_column in (0, 2, 4):
+            with self.subTest(claim_column=claim_column), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "claims.xlsx"
+                workbook = Workbook()
+                sheet = workbook.active
+                headers = ["Client Name", "Member Number", "Service Date From", "Service Date To"]
+                headers.insert(claim_column, "Claim #")
+                sheet.append(headers)
+                for invoice in ("00123 - 0", "00124 - 0"):
+                    row = ["Test Person", "U00000101", "02/19/2026", "02/19/2026"]
+                    row.insert(claim_column, invoice)
+                    sheet.append(row)
+                workbook.save(path)
+                workbook.close()
+                report = read_alayacare(path)
+                self.assertEqual(report.claim_count, 2)
+                self.assertEqual([visit.source_row for visit in report.patients], [2, 3])
+                self.assertEqual([visit.source["claim #"] for visit in report.patients],
+                                 ["00123 - 0", "00124 - 0"])
+
     def test_missing_member_rejects_input_before_any_search(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_report(directory, [["1", "Test Person", None, None, None]])

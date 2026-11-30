@@ -10,14 +10,14 @@ ACTIVE_LOGGER = contextvars.ContextVar("cigna_execution_logger", default=None)
 LOCAL_ROOT = Path(__file__).resolve().parent / ".local"
 
 
-def new_logger(source=None, root=None):
+def new_logger(source=None, root=None, variant_id="alaya"):
     if source is not None:
-        layout = OutputLayout.for_source(source, "alaya", OutputPolicy(folder_suffix=" - Claims Output"))
+        layout = OutputLayout.for_source(source, variant_id, OutputPolicy(folder_suffix=" - Claims Output"))
     else:
         base = Path(root) if root is not None else LOCAL_ROOT / "diagnostics"
         layout = OutputLayout(base, base / "unused.xlsx", base / "Logs", base / "Diagnostics")
     return ExecutionLogger(layout, application_id="cigna-claims", application_name="Cigna Claim Checker",
-        application_version="0.2.0", engine_version="2.0.0", variant_id="alaya",
+        application_version="0.2.0", engine_version="2.0.0", variant_id=variant_id,
         diagnostics=DiagnosticsPolicy(capture_failure_screenshots=False))
 
 

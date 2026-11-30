@@ -13,6 +13,7 @@ PROJECT_DIR = Path(__file__).resolve().parent
 LOCAL_DIR = PROJECT_DIR / ".local"
 SETTINGS_PATH = LOCAL_DIR / "settings.json"
 BROWSER_MODES = ("Separate automation window", "Use my open Edge")
+PROCESSING_MODES = ('Row by row',)
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,7 @@ class PortalSettings:
     dashboard_url: str = "https://cignaforhcp.cigna.com/app/dashboard"
     browser_mode: str = BROWSER_MODES[0]
     batch_size: int = 10
+    processing_mode: str = PROCESSING_MODES[0]
 
     def validate(self):
         for label, url in (("Claim search", self.search_url), ("Dashboard", self.dashboard_url)):
@@ -32,6 +34,8 @@ class PortalSettings:
             parsed.port
         if self.browser_mode not in BROWSER_MODES:
             raise ValueError("Choose a supported browser mode.")
+        if self.processing_mode not in PROCESSING_MODES:
+            raise ValueError('Only Row by row processing is supported.')
         if type(self.batch_size) is not int or not 1 <= self.batch_size <= 1000:
             raise ValueError("Claims per batch must be between 1 and 1000.")
 
@@ -41,6 +45,9 @@ def load_settings(path=SETTINGS_PATH):
         return PortalSettings()
     try:
         values = json.loads(path.read_text(encoding="utf-8"))
+        # Migrate the removed option without losing browser or URL preferences.
+        if isinstance(values, dict) and values.get('processing_mode') == 'By patient':
+            values['processing_mode'] = PROCESSING_MODES[0]
         settings = PortalSettings(**values)
         settings.validate()
         return settings

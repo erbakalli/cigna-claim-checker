@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 import textwrap
+import re
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -105,6 +106,24 @@ _THIN_BORDER = Border(
 )
 
 REQUIRED_COLUMNS = ("AutomationStatus", "LastError")
+_INVALID_XML_CHARACTERS = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]"
+)
+
+
+class ClaimsOutputError(ValueError):
+    """Export error safe to display without including patient values."""
+
+
+def _excel_text(value: str, row: int, column: int) -> str:
+    value = _INVALID_XML_CHARACTERS.sub("", value)
+    # openpyxl silently truncates longer strings; never discard claim details.
+    if len(value) > 32767:
+        raise ClaimsOutputError(
+            f"Output cell at row {row}, column {column} exceeds Excel's "
+            "32,767 character limit. Saved results must be reviewed before export."
+        )
+    return value
 
 
 def _cell_value(
@@ -192,6 +211,8 @@ def _write_workbook(
         wrapped_lines = 1
         for column_index, column in enumerate(columns, start=1):
             value = _typed_value(column, _cell_value(record.get(column), column))
+            if isinstance(value, str):
+                value = _excel_text(value, row_index, column_index)
             cell = sheet.cell(row=row_index, column=column_index, value=value)
             if isinstance(value, str) and value.startswith("="):
                 cell.data_type = "s"
@@ -234,7 +255,10 @@ def _write_workbook(
             sheet.conditional_formatting.add(f"{letter}2:{letter}{sheet.max_row}",
                 FormulaRule(formula=[f"OR({terms})"], fill=PatternFill("solid", fgColor=color), stopIfTrue=True))
 
-    workbook.save(destination)
+    try:
+        workbook.save(destination)
+    finally:
+        workbook.close()
 
 
 def _column_letter(column_index: int) -> str:
@@ -274,13 +298,24 @@ def write_claims_workbook(
         ) as temporary_file:
             temporary_path = Path(temporary_file.name)
         _write_workbook(temporary_path, columns, rows)
-        try:
-            temporary_path.replace(destination)
-        except PermissionError:
-            updated_destination = output_dir / f"{input_path.stem} - Claims Updated.xlsx"
-            temporary_path.replace(updated_destination)
-            return updated_destination
-        return destination
+        # Excel can lock both the primary output and an earlier fallback.
+        # Reuse the first writable name so checkpoints do not create a file per row.
+        for version in range(101):
+            if version == 0:
+                candidate = destination
+            else:
+                suffix = " Updated" if version == 1 else f" Updated {version}"
+                candidate = output_dir / f"{input_path.stem} - Claims{suffix}.xlsx"
+            try:
+                temporary_path.replace(candidate)
+            except PermissionError:
+                if version == 100:
+                    raise PermissionError(
+                        "Claims output files are locked or the output folder is not writable. "
+                        "Close the output workbooks and retry."
+                    ) from None
+            else:
+                return candidate
     finally:
         if temporary_path is not None and temporary_path.exists():
             temporary_path.unlink()

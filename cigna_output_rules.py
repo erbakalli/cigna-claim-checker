@@ -12,6 +12,19 @@ DATE_COLUMNS = {"Invoice Date", "DOB", "StartDate", "EndDate", "Finalized Date",
 GROUPED_COLUMNS = {"Claim ID / TRN", "Billed Amount", "Paid amount", "Claim status",
                    "Current Reason for Non - Payment", "Note(s)/ Follow Up", "Denial Reason",
                    "Finalized Date", "Payment/Check Number", "Payment/Check Date"}
+COMPLETED_STATUSES = {'Done', 'Manual review'}
+
+
+def manual_review_output(visit, index, detail):
+    """Finish this source row without publishing unverified portal data."""
+    row = base_output(visit, index)
+    notes = [str(visit.source['comment'])] if visit.source.get('comment') else []
+    notes.append('MANUAL REVIEW REQUIRED: ' + detail +
+                 '. Employee must verify this invoice and service dates in Cigna. '
+                 'Unverified claim data was not exported.')
+    row.update({'AutomationStatus': 'Manual review', 'LastError': detail,
+                'Note(s)/ Follow Up': '\n'.join(notes), 'Claim status': ''})
+    return row
 
 
 def base_output(visit, index):
@@ -93,7 +106,12 @@ def group_claim_outputs(records):
             continue
         lines = []
         for index, value in enumerate(values, 1):
-            if value is None or value == "":
+            if isinstance(value, (list, tuple)):
+                # Preserve payment positions within each numbered claim.
+                # Reuse the writer's date/number formatting instead of a Python repr.
+                from output_writer import _cell_value
+                text = _cell_value(value, key).replace("\n", "\n   ")
+            elif value is None or value == "":
                 text = ""
             elif key in CURRENCY_COLUMNS:
                 text = f"${Decimal(str(value)):,.2f}"

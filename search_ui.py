@@ -1,15 +1,16 @@
 """Tk controls for automatic, sequential AlayaCare patient searches."""
 import queue
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
-from dataclasses import replace
 from tkinter import ttk, messagebox
-from alayacare_input import read_alayacare
+from kantime_input import read_report
 from cigna_search import run_patient_searches
 from kantime_engine.cancellation import CancellationToken
 from portal_config import BROWSER_MODES
 from cigna_run_state import prepare_run
+from cigna_output_rules import COMPLETED_STATUSES
 from diagnostics import new_logger, log_exception
 
 
@@ -26,31 +27,39 @@ class SearchAutomationMixin:
         self.state_root = None
         self.log_path = None
         self._app_logger = None
-        self.search_pause_seconds = 5
+        self.search_pause_seconds = 1
+        self.processing_hint = tk.StringVar()
+        self._update_mode_hint()
         self.first_name = tk.StringVar()
         self.last_name = tk.StringVar()
         self.member_number = tk.StringVar()
-        self.search_preview = tk.StringVar(value="Select an AlayaCare .xlsx report")
+        self.dob = tk.StringVar()
+        self.search_preview = tk.StringVar()
         outer = self.winfo_children()[-1]
         lower = outer.grid_slaves(row=6, column=0)[0]
-        preview = tk.LabelFrame(lower, text="Patient search", bg=self.BG, padx=10, pady=8)
-        preview.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        preview = tk.LabelFrame(lower, text="Patient search", bg=self.SURFACE,
+                               fg=self.MUTED, font=("Segoe UI", 9),
+                               relief="solid", bd=1, padx=14, pady=10)
+        preview.grid(row=3, column=0, sticky="ew", pady=(12, 0))
         preview.columnconfigure(1, weight=1)
-        tk.Label(preview, textvariable=self.search_preview, bg=self.BG, wraplength=630,
+        tk.Label(preview, textvariable=self.search_preview, bg=self.SURFACE,
+                 fg=self.PRIMARY, font=("Segoe UI", 9), wraplength=630,
                  anchor="w", justify="left").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
-        self.search_entries = []
         for row, (label, variable) in enumerate((("First name", self.first_name),
-                ("Last name", self.last_name), ("Member Number", self.member_number)), 1):
-            tk.Label(preview, text=label, bg=self.BG).grid(row=row, column=0, sticky="w", padx=(0, 10))
-            entry = ttk.Entry(preview, textvariable=variable)
-            entry.grid(row=row, column=1, sticky="ew", pady=3)
-            self.search_entries.append(entry)
-        tk.Label(preview, text="Searches run automatically, 5 seconds apart. End Automation stops the run.",
-                 bg=self.BG, wraplength=630).grid(row=4, column=0, columnspan=2, sticky="w", pady=5)
+                ("Last name", self.last_name), ("Member Number / MBI", self.member_number),
+                ("DOB (MM/DD/YYYY)", self.dob)), 1):
+            tk.Label(preview, text=label, bg=self.SURFACE, fg=self.MUTED,
+                     font=("Segoe UI", 9)).grid(row=row, column=0, sticky="w", padx=(0, 24))
+            tk.Label(preview, textvariable=variable, bg=self.SURFACE, fg=self.TEXT,
+                     font=("Segoe UI", 10), anchor="w").grid(row=row, column=1, sticky="ew", pady=4)
         self.protocol("WM_DELETE_WINDOW", self._close_search_ui)
         self.new_run_button = ttk.Button(self.rows_label.master, text="New run", command=self._new_run, state="disabled")
         self.new_run_button.pack(side="right", padx=6)
-        ttk.Button(self.rows_label.master, text="Open Logs", command=self._open_logs).pack(side="right")
+        self.logs_button = ttk.Button(self.rows_label.master, text="Open Logs", command=self._open_logs)
+        self.logs_button.pack(side="right")
+
+    def _update_mode_hint(self):
+        self.processing_hint.set('Row by row: exact service dates; up to 3 claim tabs load together. Results saved after every row. End Automation stops the run.')
 
     def select_input(self, path, *, fresh=False):
         if self._search_running:
@@ -62,8 +71,12 @@ class SearchAutomationMixin:
         self.run_id = None
         self.progress["value"] = 0
         self.percent_label.configure(text="0%")
+        self.progress_status.set('Analyzing Excel: validating rows and service dates...')
+        self.current_claim_var.set('Analyzing Excel...')
+        self.start_button.configure(state='disabled')
+        self.update_idletasks()
         try:
-            self.report = read_alayacare(path)
+            self.report = read_report(path)
             self.run_id, self.patient_index, self.output_records = prepare_run(path, self.report, self.state_root, fresh)
             if self.output_records:
                 self.export_results([self.output_records[key] for key in sorted(self.output_records)])
@@ -75,14 +88,14 @@ class SearchAutomationMixin:
             self.progress_status.set(str(error))
         else:
             self.new_run_button.configure(state="normal")
-            self.rows_label.configure(text=f"AlayaCare | {self.report.claim_count} visits with service dates")
-            self.current_claim_var.set("AlayaCare loaded - ready for automatic patient searches")
+            self.rows_label.configure(text=f"{self.report.report_type} | {self.report.claim_count} visits | Row by row")
+            self.current_claim_var.set(f"{self.report.report_type} loaded - ready for automatic patient searches")
             self.progress_status.set(f"Saved progress restored: {len(self.output_records)} visits recorded. Start continues the remaining visits."
-                                     if self.output_records else "Start checks all visits automatically using their service dates")
-            done = sum(row.get("AutomationStatus") == "Done" for row in self.output_records.values())
+                                     if self.output_records else f"Analysis complete: {self.report.claim_count} visits. Row by row, in Excel order.")
+            done = sum(row.get("AutomationStatus") in COMPLETED_STATUSES for row in self.output_records.values())
             percent = int(done / len(self.report.patients) * 100)
             self.progress["value"] = percent
-            self.percent_label.configure(text=f"{percent}%")
+            self.percent_label.configure(text=f'{done / len(self.report.patients) * 100:.1f}% ({done}/{len(self.report.patients)})')
         self._show_next_patient()
 
     def _new_run(self):
@@ -108,9 +121,12 @@ class SearchAutomationMixin:
         self.first_name.set(patient.first_name)
         self.last_name.set(patient.last_name)
         self.member_number.set(patient.member_number)
+        self.dob.set(patient.dob.strftime("%m/%d/%Y") if patient.dob else "")
+        dob_mode = patient.search_mode == "dob_mbi"
         dates = (f" | {patient.service_date_from:%m/%d/%Y} - {patient.service_date_to:%m/%d/%Y}"
                  if patient.service_date_from and patient.service_date_to else "")
-        self.search_preview.set(f"Visit {index + 1}/{len(self.report.patients)}: {patient.client_name}{dates}")
+        mode = "DOB + MBI" if dob_mode else "Name + Member Number"
+        self.search_preview.set(f"Visit {index + 1}/{len(self.report.patients)}: {patient.client_name}{dates} | {mode}")
 
     def _show_next_patient(self):
         patient = (self.report.patients[self.patient_index]
@@ -118,36 +134,37 @@ class SearchAutomationMixin:
         if patient:
             self._display_patient(self.patient_index, patient)
         else:
-            self.search_preview.set("All patient searches submitted" if self.report else "Select an AlayaCare .xlsx report")
+            if self.report:
+                self._display_patient(len(self.report.patients) - 1, self.report.patients[-1])
+            else:
+                for variable in (self.first_name, self.last_name, self.member_number, self.dob):
+                    variable.set("")
+            self.search_preview.set("All patient searches submitted" if self.report else "")
         self.start_button.configure(state="normal" if patient and not self._search_running else "disabled")
 
     def _start(self):
         if self._search_running or self._browser_opening:
             return
         if not self.report or self.patient_index >= len(self.report.patients):
-            messagebox.showinfo(self.title(), "Choose a valid AlayaCare report first.", parent=self)
-            return
-        values = tuple(variable.get().strip() for variable in (self.first_name, self.last_name, self.member_number))
-        if not all(values):
-            messagebox.showerror(self.title(), "First name, last name and Member Number are required.", parent=self)
+            messagebox.showinfo(self.title(), "Choose a valid Collection Transformer, AlayaCare or Kantime report first.", parent=self)
             return
         if self.browser_mode.get() != BROWSER_MODES[0] or self.browser_session is None:
-            messagebox.showinfo(self.title(), "Select Separate automation window, click Open Browser, and sign in to Cigna before Start.", parent=self)
+            messagebox.showinfo(self.title(), "Click Open Browser and sign in to Cigna before Start.", parent=self)
             return
         patients = list(self.report.patients[self.patient_index:])
-        patients[0] = replace(patients[0], first_name=values[0], last_name=values[1], member_number=values[2])
         self._search_cancel = CancellationToken()
         self._search_running = True
+        self._worker_started = self._last_worker_update = time.monotonic()
+        self.activity_status.set('Running | connecting to Cigna')
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
         self.open_button.configure(state="disabled")
-        for entry in self.search_entries:
-            entry.configure(state="disabled")
         self.progress_status.set("Connecting to the automation browser...")
         self._search_thread = threading.Thread(target=run_patient_searches,
             args=(self.browser_session, patients, self.patient_index, self._search_cancel,
                   self._search_results, self.search_pause_seconds, self.input_path,
-                  tuple(self.output_records.values()), self.run_id, self.state_root), daemon=True)
+                  tuple(self.output_records.values()), self.run_id, self.state_root),
+            daemon=True)
         self._search_thread.start()
         self.after(100, self._poll_search)
 
@@ -158,6 +175,7 @@ class SearchAutomationMixin:
                 event, index, payload = self._search_results.get_nowait()
             except queue.Empty:
                 break
+            self._last_worker_update = time.monotonic()
             if event == "searching":
                 self._display_patient(index, payload)
                 self.current_claim_var.set(f"Searching: {payload.client_name}")
@@ -172,19 +190,26 @@ class SearchAutomationMixin:
                 self._update_output_buttons()
             elif event == "log":
                 self.log_path = Path(payload)
-            elif event == "retry":
+            elif event in {"retry", "analyzing", 'progress'}:
                 self.progress_status.set(payload)
+            elif event == 'plan':
+                self.progress_status.set(f'Analyzed {payload} remaining rows. Processing in Excel order.')
             elif event == "submitted":
-                self.patient_index = index + 1
-                percent = int(self.patient_index / len(self.report.patients) * 100)
+                done = {number - 1 for number, row in self.output_records.items() if row.get('AutomationStatus') in COMPLETED_STATUSES}
+                self.patient_index = next((i for i in range(len(self.report.patients)) if i not in done), len(self.report.patients))
+                percent = int(len(done) / len(self.report.patients) * 100)
                 self.progress["value"] = percent
-                self.percent_label.configure(text=f"{percent}%")
+                self.percent_label.configure(text=f"{len(done) / len(self.report.patients) * 100:.1f}% ({len(done)}/{len(self.report.patients)})")
                 status = self.output_records.get(index + 1, {}).get("AutomationStatus", "Completed")
                 self.current_claim_var.set(f"{payload.client_name}: {status}")
-                self.progress_status.set(f"{self.patient_index}/{len(self.report.patients)} visits checked and saved - waiting 5 seconds")
+                self.progress_status.set(f"{len(done)}/{len(self.report.patients)} visits checked and saved")
             else:
                 terminal = (event, payload)
         if terminal is None:
+            now = time.monotonic()
+            elapsed = int(now - getattr(self, '_worker_started', now))
+            waiting = int(now - getattr(self, '_last_worker_update', now))
+            self.activity_status.set(f'Running | elapsed {elapsed // 60}:{elapsed % 60:02d} | last update {waiting}s ago')
             if self._search_thread and not self._search_thread.is_alive():
                 self._finish_search("error", "The worker ended unexpectedly. Check Open Logs; saved progress is retained.")
                 return
@@ -205,10 +230,9 @@ class SearchAutomationMixin:
 
     def _finish_search(self, event, detail):
         self._search_running = False
+        self.activity_status.set('Completed' if event == 'finished' else 'Paused — progress saved')
         self.stop_button.configure(state="disabled")
         self.open_button.configure(state="normal")
-        for entry in self.search_entries:
-            entry.configure(state="normal")
         if self.run_id and self.report:
             try:
                 self.run_id, self.patient_index, self.output_records = prepare_run(self.input_path, self.report, self.state_root)
@@ -219,9 +243,16 @@ class SearchAutomationMixin:
                 return
         self._show_next_patient()
         if event == "finished":
-            self.progress_status.set(f"Finished: {self.patient_index} visits checked. Open Output File to review the Claims report.")
+            manual = sum(row.get('AutomationStatus') == 'Manual review' or
+                         'MANUAL REVIEW REQUIRED' in str(row.get('Note(s)/ Follow Up', ''))
+                         for row in self.output_records.values())
+            self.progress_status.set(f"Finished: {self.patient_index} visits processed; {manual} need manual review. Open Output File to review the Claims report.")
         elif event == "stopped":
             self.progress_status.set("Stopped. Start resumes with the next unsubmitted patient.")
+        elif event == "auth_required":
+            self.progress_status.set("Paused: Cigna sign-in required. Progress saved; sign in and click Start to resume.")
+            messagebox.showwarning(self.title(),
+                f"Automation paused; progress is saved.\n{detail}\nThe unfinished visit will be checked again.", parent=self)
         else:
             self.progress_status.set(f"Search stopped: {detail}")
             messagebox.showerror(self.title(), f"Search stopped.\n{detail}\nCheck the automation browser before retrying.", parent=self)

@@ -1,11 +1,18 @@
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from cigna_search import submit_patient_search, apply_service_dates, SearchStepError
 from datetime import date
 from kantime_engine.cancellation import CancellationRequested, CancellationToken
 
 
 class CignaSearchTests(unittest.TestCase):
+    def setUp(self):
+        # Mock the network boundary here; real responses and delayed searches
+        # are exercised in test_cigna_browser against a local HTTP server.
+        boundary = patch('cigna_search.perform_search_action', side_effect=lambda page, action: action())
+        boundary.start()
+        self.addCleanup(boundary.stop)
+
     def date_page(self):
         page = MagicMock()
         page.url = "https://cignaforhcp.cigna.com/app/claim/search"
@@ -61,7 +68,8 @@ class CignaSearchTests(unittest.TestCase):
         page, fields = self.page()
         submit_patient_search(page, "Test", "Person", "U00000101", CancellationToken())
         fields["#idName"].check.assert_not_called()
-        fields["#memberId"].fill.assert_called_once_with("U00000101", timeout=10000)
+        for selector in ('#firstName', '#lastName', '#memberId'):
+            fields[selector].fill.assert_not_called()
         page.get_by_role.assert_called_once_with("main")
         main = page.get_by_role.return_value
         main.get_by_role.assert_called_once_with("button", name="Search", exact=True)
@@ -92,7 +100,15 @@ class CignaSearchTests(unittest.TestCase):
     def test_cancel_after_fill_prevents_search_click(self):
         page, fields = self.page()
         token = CancellationToken()
+        fields["#memberId"].input_value.side_effect = ['PREVIOUS', 'U00000101']
         fields["#memberId"].fill.side_effect = lambda *args, **kwargs: token.cancel()
         with self.assertRaises(CancellationRequested):
             submit_patient_search(page, "Test", "Person", "U00000101", token)
         page.get_by_role.assert_not_called()
+
+    def test_changed_identity_is_filled_before_fresh_search(self):
+        page, fields = self.page()
+        fields['#memberId'].input_value.side_effect = ['PREVIOUS', 'U00000101']
+        submit_patient_search(page, 'Test', 'Person', 'U00000101', CancellationToken())
+        fields['#memberId'].fill.assert_called_once_with('U00000101', timeout=10000)
+        page.get_by_role.return_value.get_by_role.return_value.click.assert_called_once()

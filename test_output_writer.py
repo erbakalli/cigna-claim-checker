@@ -9,6 +9,57 @@ from output_writer import CLAIM_OUTPUT_COLUMNS, write_claims_workbook
 
 
 class ClaimsWorkbookTests(unittest.TestCase):
+    def test_invalid_xml_characters_are_removed_without_changing_identifiers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_claims_workbook(Path(directory) / "input.xlsx", rows=[{
+                "InvoiceNumber": "0000123",
+                "Note(s)/ Follow Up": "First\x00\x0b\ud800\ufffe line\nSecond\tline",
+                "AutomationStatus": "Done",
+            }])
+            book = load_workbook(path)
+            values = dict(zip(CLAIM_OUTPUT_COLUMNS, next(book["Claims"].iter_rows(min_row=2, values_only=True))))
+            self.assertEqual(values["InvoiceNumber"], "0000123")
+            self.assertEqual(values["Note(s)/ Follow Up"], "First line\nSecond\tline")
+            book.close()
+
+    def test_long_text_fails_without_truncating_or_replacing_previous_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.xlsx"
+            path = write_claims_workbook(source, rows=[{"AutomationStatus": "Done"}])
+            original = path.read_bytes()
+            with self.assertRaisesRegex(ValueError, "32,767"):
+                write_claims_workbook(source, rows=[{"LastError": "x" * 32768}])
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_two_locked_outputs_use_and_reuse_next_available_filename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.xlsx"
+            original_replace = Path.replace
+
+            def replace_unlocked(path, target):
+                if target.name in {"input - Claims.xlsx", "input - Claims Updated.xlsx"}:
+                    raise PermissionError("locked")
+                return original_replace(path, target)
+
+            with patch.object(Path, "replace", autospec=True, side_effect=replace_unlocked):
+                first = write_claims_workbook(source, rows=[{"AutomationStatus": "Done"}])
+                second = write_claims_workbook(source, rows=[{"AutomationStatus": "Retry later"}])
+            self.assertEqual(first.name, "input - Claims Updated 2.xlsx")
+            self.assertEqual(first, second)
+            book = load_workbook(second)
+            self.assertEqual(book["Claims"]["AG2"].value, "Retry later")
+            book.close()
+
+    def test_unwritable_output_stops_with_no_temporary_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.xlsx"
+            with patch.object(Path, "replace", side_effect=PermissionError("locked")) as replace:
+                with self.assertRaisesRegex(PermissionError, "Close the output workbooks"):
+                    write_claims_workbook(source, rows=[{"AutomationStatus": "Done"}])
+            self.assertEqual(replace.call_count, 101)
+            self.assertEqual(list((Path(directory) / "input - Claims Output").iterdir()), [])
+
     def test_grouped_payment_cells_keep_numbering_blanks_dates_and_currency(self):
         from datetime import date
         with tempfile.TemporaryDirectory() as directory:

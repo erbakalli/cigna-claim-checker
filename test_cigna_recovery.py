@@ -10,9 +10,64 @@ from cigna_search import run_patient_searches
 from claim_details import ClaimDataError
 from diagnostics import new_logger, register_visit, log_exception
 from kantime_engine.cancellation import CancellationToken
+from portal_loading import PortalAuthError
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_expired_session_refreshes_once_and_resumes_same_visit(self):
+        session = MagicMock()
+        session.attach.return_value.url = 'https://cignaforhcp.cigna.com/app/claim/search'
+        events = queue.Queue()
+        with patch('cigna_search.submit_patient_search', side_effect=[PortalAuthError(), None]) as submit, \
+             patch('cigna_search.process_visit', return_value={'Sr #': 1, 'AutomationStatus': 'Done'}) as process:
+            run_patient_searches(session, self.report().patients[:1], 0, CancellationToken(), events,
+                                 pause_seconds=0, retry_delay=0)
+        self.assertEqual(submit.call_count, 2)
+        self.assertEqual(process.call_count, 1)
+        session.attach.return_value.goto.assert_called_once()
+        self.assertEqual(list(events.queue)[-1][0], 'finished')
+
+    def test_persistent_401_pauses_and_keeps_unfinished_visit_for_login(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'input.xlsx'
+            source.write_bytes(b'source identity')
+            report = self.report()
+            run_id, _, _ = prepare_run(source, report, root)
+            session = MagicMock()
+            session.attach.return_value.url = 'https://cignaforhcp.cigna.com/app/claim/search'
+            events = queue.Queue()
+            with patch('cigna_search.submit_patient_search', side_effect=PortalAuthError()) as submit, \
+                 patch('cigna_search.process_visit') as process:
+                run_patient_searches(session, report.patients, 0, CancellationToken(), events,
+                                     0, source, (), run_id, root, retry_delay=0)
+            self.assertEqual(submit.call_count, 2)
+            process.assert_not_called()
+            self.assertEqual(list(events.queue)[-1][0], 'auth_required')
+            _, index, records = prepare_run(source, report, root)
+            self.assertEqual(index, 0)
+            self.assertEqual(records[1]['AutomationStatus'], 'Retry later')
+            resumed = queue.Queue()
+            with patch('cigna_search.submit_patient_search'), \
+                 patch('cigna_search.process_visit', side_effect=lambda p, v, i, c, **kwargs: {
+                     'Sr #': i + 1, 'AutomationStatus': 'Done'}):
+                run_patient_searches(session, report.patients, index, CancellationToken(), resumed,
+                                     0, source, (), run_id, root)
+            self.assertEqual(list(resumed.queue)[-1][0], 'finished')
+            self.assertEqual(prepare_run(source, report, root)[1], 2)
+
+    def test_refresh_redirect_to_login_keeps_auth_pause(self):
+        session = MagicMock()
+        page = session.attach.return_value
+        page.url = 'https://cignaforhcp.cigna.com/app/claim/search'
+        page.goto.side_effect = lambda *a, **k: setattr(page, 'url', 'https://cignaforhcp.cigna.com/login')
+        events = queue.Queue()
+        with patch('cigna_search.submit_patient_search', side_effect=PortalAuthError()) as submit:
+            run_patient_searches(session, self.report().patients[:1], 0, CancellationToken(), events,
+                                 pause_seconds=0, retry_delay=0)
+        self.assertEqual(submit.call_count, 1)
+        self.assertEqual(list(events.queue)[-1][0], 'auth_required')
+
     def report(self):
         return AlayaCareReport(tuple(PatientSearch("PRIVATE PATIENT ALPHA", "PRIVATE", "PATIENT ALPHA",
             "SECRET-MEMBER-001", index + 2, service_date_from=date(2026, 1, index + 1),
@@ -62,6 +117,9 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(sum(event[0] == "submitted" for event in events.queue), 1)
         self.assertTrue(any(event[0] == "retry" for event in events.queue))
         self.assertEqual(list(events.queue)[-1][0], "finished")
+        session.attach.return_value.goto.assert_called_once_with(
+            "https://cignaforhcp.cigna.com/app/claim/search",
+            wait_until="domcontentloaded", timeout=30000)
 
     def test_identity_mismatch_is_not_retried(self):
         session = MagicMock()
@@ -70,7 +128,11 @@ class RecoveryTests(unittest.TestCase):
         with patch("cigna_search.submit_patient_search"), patch("cigna_search.process_visit", side_effect=ClaimDataError("Identity mismatch")) as process:
             run_patient_searches(session, self.report().patients[:1], 0, CancellationToken(), events, 0, retry_delay=0)
         self.assertEqual(process.call_count, 1)
-        self.assertEqual(list(events.queue)[-1][0], "error")
+        self.assertEqual(list(events.queue)[-1][0], "finished")
+        row = next(payload for event, _, payload in events.queue if event == 'record')
+        self.assertEqual(row['AutomationStatus'], 'Manual review')
+        self.assertIn('Identity mismatch', row['Note(s)/ Follow Up'])
+        self.assertIsNone(row.get('Claim ID / TRN'))
 
     def test_logger_preserves_stack_without_patient_values(self):
         with tempfile.TemporaryDirectory() as directory:

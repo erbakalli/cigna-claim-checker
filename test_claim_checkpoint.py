@@ -30,7 +30,9 @@ class ClaimCheckpointTests(unittest.TestCase):
             prior = [event[2] for event in emitted if event[0] == "record"]
             path = [event[2] for event in emitted if event[0] == "output"][-1]
             self.assertEqual(prior[0]["AutomationStatus"], "Done")
-            self.assertEqual(prior[1]["AutomationStatus"], "Retry later")
+            self.assertEqual(prior[1]["AutomationStatus"], "Manual review")
+            self.assertIn('MANUAL REVIEW REQUIRED', prior[1]['Note(s)/ Follow Up'])
+            self.assertEqual(emitted[-1][0], 'finished')
             retry_events = queue.Queue()
             with patch("cigna_search.submit_patient_search"), patch("cigna_search.process_visit", return_value={
                 "Sr #": 2, "Claim ID / TRN": "000457", "AutomationStatus": "Done"}):

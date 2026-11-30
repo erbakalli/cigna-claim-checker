@@ -1,6 +1,7 @@
 """Read AlayaCare claim lists without modifying the source workbook."""
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from openpyxl import load_workbook
 from openpyxl.utils.datetime import from_excel
@@ -17,6 +18,8 @@ class PatientSearch:
     service_date_from: date | None = None
     service_date_to: date | None = None
     source: dict = field(default_factory=dict, repr=False, compare=False)
+    dob: date | None = None
+    search_mode: str = "member"
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,8 @@ class AlayaCareReport:
     patients: tuple[PatientSearch, ...]
     claim_count: int
     sheet_name: str
+    report_type: str = "AlayaCare"
+    variant_id: str = "alaya"
 
 
 def _text(value):
@@ -35,7 +40,7 @@ def _service_date(value, epoch, row_number, label):
         return value.date()
     if isinstance(value, date):
         return value
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 1:
         try:
             converted = from_excel(value, epoch)
             if isinstance(converted, datetime):
@@ -51,11 +56,41 @@ def _service_date(value, epoch, row_number, label):
     raise ValueError(f"Row {row_number}: {label} must contain a valid service date.")
 
 
+def _identity(value, row_number, label):
+    text = _text(value)
+    if (not text or isinstance(value, bool) or text.startswith("=")
+            or (text.startswith("#") and label != "Claim #")):
+        raise ValueError(f"Row {row_number}: {label} is missing or invalid.")
+    if text in {"#N/A", "#VALUE!", "#REF!", "#DIV/0!", "#NUM!", "#NAME?", "#NULL!"}:
+        raise ValueError(f"Row {row_number}: {label} contains an Excel error.")
+    if isinstance(value, (int, float)):
+        number = Decimal(str(value))
+        if not number.is_finite() or number != number.to_integral_value():
+            raise ValueError(f"Row {row_number}: {label} must be a complete identifier.")
+        text = format(number, "f").split(".")[0]
+    return text
+
+
+def _validate_billed(value, row_number):
+    if value is None or not _text(value):
+        return
+    text = _text(value).replace("$", "").replace(",", "")
+    if text.startswith("(") and text.endswith(")"):
+        text = "-" + text[1:-1]
+    try:
+        valid = not isinstance(value, bool) and Decimal(text).is_finite()
+    except InvalidOperation:
+        valid = False
+    if not valid:
+        raise ValueError(f"Row {row_number}: Billed must contain a valid amount or be blank.")
+
+
 def read_alayacare(path):
     if Path(path).suffix.lower() != ".xlsx":
         raise ValueError("Choose the AlayaCare .xlsx claim list with Client Name and Member Number. Kantime is not enabled yet.")
     required = {"claim #", "client name", "member number", "service date from", "service date to"}
     workbook = load_workbook(path, read_only=True, data_only=True)
+    formulas = None
     try:
         matches = []
         for sheet in workbook:
@@ -67,24 +102,37 @@ def read_alayacare(path):
                     break
                 headers = [_text(value).casefold() for value in row]
                 if required.issubset(headers):
-                    if any(headers.count(key) != 1 for key in required):
-                        raise ValueError("The AlayaCare report contains duplicate required columns.")
+                    named = [header for header in headers if header]
+                    if len(named) != len(set(named)):
+                        raise ValueError("The AlayaCare report contains duplicate columns.")
                     matches.append((sheet.title, row_number, headers))
                     break
         if len(matches) != 1:
             raise ValueError("Expected one AlayaCare claim-list sheet with Client Name, Member Number and service dates.")
         title, header_row, headers = matches[0]
+        # Cached values are safe only if critical formula cells have actually
+        # been calculated in Excel. An uncached Billed formula is not a blank.
+        formulas = load_workbook(path, read_only=True, data_only=False)
+        formulas[title].reset_dimensions()
+        formula_rows = formulas[title].iter_rows(min_row=header_row + 1, max_col=len(headers))
         patients, count = [], 0
-        for row_number, row in enumerate(workbook[title].iter_rows(min_row=header_row + 1, values_only=True), header_row + 1):
+        value_rows = workbook[title].iter_rows(min_row=header_row + 1, max_col=len(headers), values_only=True)
+        for row_number, (row, formula_row) in enumerate(zip(value_rows, formula_rows), header_row + 1):
+            for i, header in enumerate(headers):
+                if header in required | {"billed"}:
+                    cell = formula_row[i]
+                    if cell.data_type == "e" or (cell.data_type == "f" and row[i] is None):
+                        raise ValueError(f"Row {row_number}: {header.title()} contains an Excel error or an uncalculated formula. Recalculate and save the input in Excel.")
             if not any(value is not None and _text(value) for value in row):
                 continue
-            def field(name):
-                index = headers.index(name)
-                return _text(row[index]) if index < len(row) else ""
-            name, member = field("client name"), field("member number")
             def raw_field(name):
                 index = headers.index(name)
                 return row[index] if index < len(row) else None
+            _identity(raw_field("claim #"), row_number, "Claim #")
+            name = _identity(raw_field("client name"), row_number, "Client Name")
+            member = _identity(raw_field("member number"), row_number, "Member Number")
+            if "billed" in headers:
+                _validate_billed(raw_field("billed"), row_number)
             start = _service_date(raw_field("service date from"), workbook.epoch, row_number, "Service Date From")
             end = _service_date(raw_field("service date to"), workbook.epoch, row_number, "Service Date To")
             if start > end:
@@ -113,4 +161,6 @@ def read_alayacare(path):
             raise ValueError("The AlayaCare report contains no patients.")
         return AlayaCareReport(tuple(patients), count, title)
     finally:
+        if formulas is not None:
+            formulas.close()
         workbook.close()

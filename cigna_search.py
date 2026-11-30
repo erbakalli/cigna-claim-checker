@@ -1,11 +1,14 @@
 """Search AlayaCare visits, read matching Cigna claims and save the output."""
 from urllib.parse import urlsplit
 from datetime import date, datetime
+import re
 from kantime_engine.cancellation import CancellationRequested
 from claim_details import process_visit, source_output, ClaimDataError, SEARCH_URL
-from output_writer import write_claims_workbook
+from cigna_output_rules import manual_review_output
+from output_writer import ClaimsOutputError, write_claims_workbook
 from diagnostics import ACTIVE_LOGGER, new_logger, log_exception, register_visit
 from cigna_run_state import DurableRun
+from portal_loading import PortalAuthError, PortalLoadError, track_claim_requests, perform_search_action
 import time
 
 
@@ -24,12 +27,13 @@ def _step(label, action):
         logger.info("step.started", label)
     try:
         return action()
-    except CancellationRequested:
+    except (CancellationRequested, PortalAuthError):
         raise
     except Exception as error:
         if logger:
             log_exception(logger, "step.failed", error, label)
-        raise SearchStepError(f"{label}: {type(error).__name__}", retryable=_retryable(error)) from None
+        detail = str(error) if isinstance(error, (PortalLoadError, SearchStepError)) else type(error).__name__
+        raise SearchStepError(f"{label}: {detail}", retryable=_retryable(error)) from None
     finally:
         if logger:
             logger.info("step.ended", label, duration_ms=int((time.monotonic() - started) * 1000))
@@ -89,7 +93,7 @@ def apply_service_dates(page, start, end, cancellation):
     cancellation.raise_if_cancelled()
     apply = main.get_by_role("button", name="Apply", exact=True)
     if apply.is_enabled():
-        _step("Applying service dates", lambda: apply.click(timeout=10000))
+        _step("Applying service dates", lambda: perform_search_action(page, lambda: apply.click(timeout=10000)))
     elif unchanged:
         # Consecutive visits may use the same interval. Close an unchanged filter.
         _step("Closing unchanged date filter", lambda: main.get_by_role("button", name="Cancel", exact=True).click(timeout=10000))
@@ -98,31 +102,70 @@ def apply_service_dates(page, start, end, cancellation):
 
 
 def submit_patient_search(page, first_name, last_name, member_number, cancellation,
-                          service_date_from=None, service_date_to=None):
+                          service_date_from=None, service_date_to=None, *, dob=None):
     values = (first_name.strip(), last_name.strip(), member_number.strip())
-    if not all(values):
+    if dob is not None and (not isinstance(dob, date) or not values[2]):
+        raise SearchStepError("A valid DOB and MBI are required for Kantime.")
+    if dob is None and not all(values):
         raise ValueError("First name, last name and Member Number are required.")
     if not is_search_page(page):
         raise ValueError("Open the Cigna Claims search page and complete login/MFA before starting.")
     cancellation.raise_if_cancelled()
+    track_claim_requests(page, reset=True)
     def select_mode():
+        if dob is not None:
+            radio = page.get_by_role("radio", name="Date of birth/Cigna patient ID", exact=True)
+            if not radio.is_checked():
+                radio.check(timeout=10000)
+            if not radio.is_checked():
+                raise SearchStepError("Date of birth/Cigna patient ID mode was not selected.")
+            return
         if not page.locator("#idName").is_checked():
             page.get_by_text("Name/Cigna patient ID", exact=True).click(timeout=10000)
         if not page.locator("#idName").is_checked():
             raise ValueError("Patient search mode was not selected")
-    _step("Selecting Name/Cigna patient ID", select_mode)
-    for selector, value in zip(("#firstName", "#lastName", "#memberId"), values):
+    mode_label = "Date of birth/Cigna patient ID" if dob is not None else "Name/Cigna patient ID"
+    _step(f"Selecting {mode_label}", select_mode)
+    if dob is not None:
+        # Some portal versions remove name inputs when DOB/ID mode is selected.
+        for selector in ("#firstName", "#lastName"):
+            cancellation.raise_if_cancelled()
+            field = page.locator(selector)
+            if field.count() == 1 and field.is_visible():
+                _step("Clearing previous name", lambda: field.fill("", timeout=10000))
+        fields = (("#memberId", values[2]),)
+    else:
+        fields = zip(("#firstName", "#lastName", "#memberId"), values)
+    for selector, value in fields:
         cancellation.raise_if_cancelled()
         field = page.locator(selector)
-        _step(f"Filling {selector}", lambda: field.fill(value, timeout=10000))
+        # Retain verified form values across rows, but always submit a fresh search.
+        if field.input_value() != value:
+            _step(f"Filling {selector}", lambda: field.fill(value, timeout=10000))
         if field.input_value() != value:
             raise ValueError("Cigna did not retain a search field. Review the form and retry.")
+    cancellation.raise_if_cancelled()
+    if dob is not None:
+        # DOB also appears in the radio labels. Match only the visible date/text input.
+        dob_field = page.get_by_label(re.compile(r"date of birth|\bDOB\b", re.I)).and_(
+            page.locator('input:not([type="radio"]):not([type="checkbox"]):visible'))
+        def fill_dob():
+            if dob_field.count() != 1:
+                raise SearchStepError("The Cigna DOB input could not be uniquely identified. Review the search form.")
+            formatted = dob.isoformat() if dob_field.get_attribute("type") == "date" else dob.strftime("%m/%d/%Y")
+            if _read_date(dob_field) != dob:
+                dob_field.fill(formatted, timeout=10000)
+                dob_field.press("Tab", timeout=10000)
+            if _read_date(dob_field) != dob or dob_field.get_attribute("aria-invalid") == "true":
+                raise SearchStepError("Cigna did not accept DOB.")
+        _step("Filling and confirming DOB", fill_dob)
     cancellation.raise_if_cancelled()
     if not is_search_page(page):
         raise ValueError("The browser left the Cigna search page. Sign in again before retrying.")
     # Scope to the claim form: the site header also has a Search button.
     _step("Clicking the claim Search button", lambda:
-          page.get_by_role("main").get_by_role("button", name="Search", exact=True).click(timeout=10000))
+          perform_search_action(page, lambda:
+              page.get_by_role("main").get_by_role("button", name="Search", exact=True).click(timeout=10000)))
     if service_date_from is not None or service_date_to is not None:
         cancellation.raise_if_cancelled()
         # The portal creates its filter controls only after the patient search.
@@ -131,7 +174,7 @@ def submit_patient_search(page, first_name, last_name, member_number, cancellati
         apply_service_dates(page, service_date_from, service_date_to, cancellation)
 
 
-def run_patient_searches(session, patients, start_index, cancellation, events, pause_seconds=5,
+def run_patient_searches(session, patients, start_index, cancellation, events, pause_seconds=1,
                          input_path=None, prior_rows=(), run_id=None, state_root=None,
                          max_attempts=3, retry_delay=2):
     """Recover durable rows; retry transient read failures; checkpoint every visit."""
@@ -151,7 +194,8 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
         events.put(("record", None, row))
 
     try:
-        logger = new_logger(input_path) if input_path is not None else None
+        variant = "kantime" if patients and patients[0].search_mode == "dob_mbi" else "alaya"
+        logger = new_logger(input_path, variant_id=variant) if input_path is not None else None
         token = ACTIVE_LOGGER.set(logger)
         if logger:
             logger.bind_row({"file": str(input_path)}, 0)
@@ -170,21 +214,24 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
             path = write_claims_workbook(input_path, rows=[rows[key] for key in sorted(rows)])
             events.put(("output", None, path))
         cancellation.raise_if_cancelled()
-        sequence = iter(enumerate(patients, start_index))
+        stage = "Preparing Excel rows"
+        events.put(('analyzing', None, 'Analyzing Excel: preparing remaining rows in source order...'))
+        indexed = durable.pending_visits() if durable else list(enumerate(patients, start_index))
+        if durable and patients:
+            indexed = [(index, patients[0] if index == start_index else patient) for index, patient in indexed]
+        entries = sorted(indexed, key=lambda item: item[0])
+        events.put(('plan', None, len(entries)))
+        sequence = iter(enumerate(entries))
         page = None
         while True:
+            pair = next(sequence, None)
+            if pair is None:
+                break
+            position, (index, patient) = pair
             if durable:
-                current_record, patient = durable.next_visit()
+                current_record, _ = durable.next_visit(index)
                 if current_record is None:
-                    break
-                index = current_record.index
-                if index == start_index and patients:
-                    patient = patients[0]  # Retain an explicit edit of the next name.
-            else:
-                pair = next(sequence, None)
-                if pair is None:
-                    break
-                index, patient = pair
+                    raise SearchStepError('A planned visit could not be claimed; reload the input to recover')
             current_visit, current_index = patient, index
             cancellation.raise_if_cancelled()
             if logger:
@@ -192,6 +239,12 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
                 register_visit(logger, patient, index)
             if patient.service_date_from is None or patient.service_date_to is None:
                 raise SearchStepError("The visit is missing Service Date From/To")
+            dates = (patient.service_date_from, patient.service_date_to)
+            prefix = f'Row {index + 1} ({position + 1}/{len(entries)} remaining)'
+            prefix += f' | {dates[0]:%m/%d/%Y}-{dates[1]:%m/%d/%Y}'
+            def report_progress(message):
+                events.put(('progress', index, f'{prefix} | {message}'))
+            auth_refreshed = False
             for attempt in range(1, max_attempts + 1):
                 cancellation.raise_if_cancelled()
                 if logger:
@@ -201,25 +254,58 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
                     stage = f"Connecting for visit {index + 1}"
                     if page is None:
                         page = session.attach(is_search_page)
-                    if not is_search_page(page):
+                    if attempt > 1 or not is_search_page(page):
                         page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=30000)
+                    if auth_refreshed and not is_search_page(page):
+                        raise PortalAuthError()
                     stage = f"Searching visit {index + 1}"
                     events.put(("searching", index, patient))
+                    search_options = {}
+                    if patient.search_mode == "dob_mbi":
+                        if not isinstance(patient.dob, date):
+                            raise SearchStepError("The Kantime visit is missing a valid DOB.")
+                        search_options["dob"] = patient.dob
+                    elif patient.search_mode != "member":
+                        raise SearchStepError("The patient search mode is unsupported. Reload the input.")
+                    report_progress('Searching row and applying exact service dates')
                     submit_patient_search(page, patient.first_name, patient.last_name,
                                           patient.member_number, cancellation,
-                                          patient.service_date_from, patient.service_date_to)
+                                          *dates, **search_options)
                     stage = f"Reading the matching claim for visit {index + 1}"
                     events.put(("reading", index, patient))
-                    row = process_visit(page, patient, index, cancellation)
+                    row = process_visit(page, patient, index, cancellation, progress=report_progress)
                     break
                 except CancellationRequested:
                     raise
                 except Exception as error:
                     if logger:
                         log_exception(logger, "row.attempt_failed", error, stage)
-                    if attempt >= max_attempts or not _retryable(error):
+                    refresh_auth = isinstance(error, PortalAuthError) and not auth_refreshed
+                    if attempt >= max_attempts or (not refresh_auth and not _retryable(error)):
+                        # A bad claim must not stop unrelated input rows. Keep
+                        # auth, browser connection and persistence failures at
+                        # run level; never publish a mismatched claim as valid.
+                        row_failure = (stage.startswith(('Searching visit ', 'Reading the matching claim '))
+                                       and not isinstance(error, PortalAuthError)
+                                       and (isinstance(error, (ClaimDataError, SearchStepError, PortalLoadError))
+                                            or _retryable(error)))
+                        if row_failure:
+                            detail = str(error) if isinstance(error, (ClaimDataError, SearchStepError, PortalLoadError)) else type(error).__name__
+                            row = manual_review_output(patient, index, detail)
+                            report_progress('Manual review required; saving note and continuing to next row')
+                            try:
+                                session.detach()
+                            except Exception as cleanup_error:
+                                if logger:
+                                    log_exception(logger, 'browser.detach_failed', cleanup_error)
+                            page = None
+                            break
                         raise
-                    events.put(("retry", index, f"Temporary portal error. Retrying visit {index + 1} ({attempt + 1}/{max_attempts})..."))
+                    if refresh_auth:
+                        auth_refreshed = True
+                        events.put(("retry", index, "Cigna returned HTTP 401. Refreshing the session once before retrying..."))
+                    else:
+                        events.put(("retry", index, f"Temporary portal error. Retrying visit {index + 1} ({attempt + 1}/{max_attempts})..."))
                     if logger:
                         logger.warning("row.retrying", "Restoring the Cigna search session", next_attempt=attempt + 1)
                     if not cancellation.wait(retry_delay * attempt):
@@ -232,14 +318,16 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
                     page = None
             cancellation.raise_if_cancelled()
             stage = "Saving the Claims output workbook"
+            report_progress('Saving visit result and Excel output')
             checkpoint(row)
             if logger:
                 logger.info("row.completed", "Visit result saved", durable=True,
                             disposition=row.get("AutomationStatus"))
             events.put(("submitted", index, patient))
             current_visit, current_index, current_record = None, None, None
-            if not cancellation.wait(pause_seconds):
+            if position + 1 < len(entries) and not cancellation.wait(pause_seconds):
                 raise CancellationRequested("Stopped")
+        cancellation.raise_if_cancelled()
         terminal = ("finished", None, None)
     except CancellationRequested:
         terminal = ("stopped", None, None)
@@ -249,7 +337,7 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
                 log_exception(logger, "run.failed", error, stage)
             except Exception:
                 pass
-        detail = str(error) if isinstance(error, (SearchStepError, ClaimDataError)) else f"{stage}: {type(error).__name__}"
+        detail = str(error) if isinstance(error, (SearchStepError, ClaimDataError, PortalLoadError, ClaimsOutputError)) else f"{stage}: {type(error).__name__}"
         if current_visit is not None and stage not in {"Saving the Claims output workbook", "Restoring the Claims output workbook"}:
             try:
                 row = source_output(current_visit, current_index)
@@ -257,7 +345,7 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
                 checkpoint(row)
             except Exception:
                 detail += "; the partial output could not be saved"
-        terminal = ("error", None, detail)
+        terminal = ("auth_required" if isinstance(error, PortalAuthError) else "error", None, detail)
     finally:
         try:
             session.detach()

@@ -1,15 +1,25 @@
 """Crash-safe Cigna state using the engine's encrypted SQLite RunStore."""
 import hashlib
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from alayacare_input import PatientSearch
-from kantime_engine.api import RowDisposition, RowResult
+from cigna_output_rules import COMPLETED_STATUSES
+from kantime_engine.api import RowDisposition, RowResult, RowRecord
 from kantime_engine.paths import ApplicationPaths
 from kantime_engine.run_store import RunStore
 
 
 LOCAL_ROOT = Path(__file__).resolve().parent / ".local"
-SCHEMA = "cigna-alaya-details-output-v1"
+SCHEMA = "cigna-alaya-details-output-v2-validated"
+KANTIME_SCHEMA = "cigna-kantime-dob-mbi-output-v2-actual-dates"
+TRANSFORMER_SCHEMA = "cigna-collection-transformer-v4-output-v2-actual-dates"
+
+
+def _schema(variant):
+    if variant == "kantime":
+        return KANTIME_SCHEMA
+    return TRANSFORMER_SCHEMA if variant.startswith("ct-v4-") else SCHEMA
 
 
 def app_paths(root=None):
@@ -24,9 +34,11 @@ def source_hash(path):
 def prepare_run(source, report, root=None, fresh=False):
     path = Path(source).resolve()
     digest = source_hash(path)
+    variant = report.variant_id
+    schema = _schema(variant)
     with RunStore(app_paths=app_paths(root)) as store:
-        run = store.find_latest(plugin_id="cigna-claims", variant_id="alaya", source_hash=digest,
-            sheet_name=report.sheet_name, schema_hash=SCHEMA, resumable_only=False)
+        run = store.find_latest(plugin_id="cigna-claims", variant_id=variant, source_hash=digest,
+            sheet_name=report.sheet_name, schema_hash=schema, resumable_only=False)
         if run is not None and run.status == "ABANDONED":
             run = None
         if fresh and run is not None:
@@ -35,11 +47,11 @@ def prepare_run(source, report, root=None, fresh=False):
         if run is None:
             run_id = store.new_run_id()
             output = path.parent / f"{path.stem} - Claims Output" / f"{path.stem} - Claims.xlsx"
-            run = store.create_run(run_id=run_id, plugin_id="cigna-claims", variant_id="alaya",
+            run = store.create_run(run_id=run_id, plugin_id="cigna-claims", variant_id=variant,
                 automation_name="Cigna Claim Checker", source_path=str(path), source_hash=digest,
                 source_ext=path.suffix, snapshot_path=str(path), output_path=str(output),
                 sheet_name=report.sheet_name, header_row=1, first_col=1,
-                headers=list(report.patients[0].source), column_map={}, schema_hash=SCHEMA)
+                headers=list(report.patients[0].source), column_map={}, schema_hash=schema)
             store.insert_rows(run.id, ((index, visit.source_row, str(index), {"visit": asdict(visit)})
                                       for index, visit in enumerate(report.patients)))
             store.mark_prepared(run.id)
@@ -57,7 +69,8 @@ class DurableRun:
         self.run_id = run_id
         try:
             run = self.store.get_run(run_id)
-            if run.source_hash != source_hash(source) or run.schema_hash != SCHEMA:
+            schema = _schema(run.variant_id)
+            if run.source_hash != source_hash(source) or run.schema_hash != schema:
                 raise ValueError("The input changed. Reload it before starting automation.")
             self.store.recover(run_id)
             self.batch_id, _ = self.store.begin_batch(run_id, run.row_count)
@@ -69,19 +82,38 @@ class DurableRun:
         return {row.ordinal + 1: row.result["output"] for row in self.store.iter_rows(self.run_id)
                 if row.result.get("output")}
 
-    def next_visit(self):
-        record = self.store.claim_next(self.run_id, self.batch_id)
+    def pending_visits(self):
+        return [(row.ordinal, PatientSearch(**row.inputs['visit']))
+                for row in self.store.iter_rows(self.run_id)
+                if row.status not in ('RESOLVED', 'SKIPPED')]
+
+    def next_visit(self, ordinal=None):
+        if ordinal is None:
+            record = self.store.claim_next(self.run_id, self.batch_id)
+        else:
+            # Keep engine row identities intact while claiming the grouped
+            # schedule atomically. Inputs still use the engine's decryption.
+            with self.store.connection:
+                values = self.store.inputs_for_ordinal(self.run_id, ordinal)
+                updated = self.store.connection.execute('''
+                    UPDATE rows SET status='IN_PROGRESS', attempts=attempts+1,
+                        last_batch_id=?, updated_at=?
+                    WHERE run_id=? AND ordinal=? AND status IN ('PENDING', 'RETRY_LATER')
+                        AND (last_batch_id IS NULL OR last_batch_id<>?)
+                ''', (self.batch_id, datetime.now(timezone.utc).isoformat(timespec='microseconds'),
+                      self.run_id, ordinal, self.batch_id)).rowcount
+            record = RowRecord(index=ordinal, key=str(ordinal), values=values) if updated == 1 else None
         return (record, PatientSearch(**record.values["visit"])) if record else (None, None)
 
     def commit(self, record, output):
-        disposition = RowDisposition.RESOLVED if output.get("AutomationStatus") == "Done" else RowDisposition.RETRY_LATER
+        disposition = RowDisposition.RESOLVED if output.get("AutomationStatus") in COMPLETED_STATUSES else RowDisposition.RETRY_LATER
         self.store.commit_result(self.run_id, record, RowResult(disposition,
             comment=output.get("LastError"), values={"output": output}))
 
     def finish(self, status):
         if status == "finished" or self.store.outstanding_count(self.run_id) == 0:
             self.store.finish_batch(self.run_id)
-        elif status == "stopped":
+        elif status in {"stopped", "auth_required"}:
             self.store.pause(self.run_id)
         else:
             self.store.fail(self.run_id)
