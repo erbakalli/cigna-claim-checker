@@ -1,86 +1,1007 @@
 # Cigna Claim Checker
 
-Automatizimi AlayaCare dhe Kantime kerkon cdo vizite ne Cigna, lexon detajet e claims qe perputhen dhe ruan output-in Claims me 34 kolonat dhe rregullat e Waystar.
+Cigna Claim Checker is a Python-based Robotic Process Automation (RPA) solution designed to automate healthcare claim verification, payment reconciliation, and reporting through the Cigna provider portal.
 
-Mbështeten edhe daljet `.xlsx` të Collection Transformer v4.0.0 për AlayaCare, KanTime (Aging dhe Invoice), HHAeXchange dhe Availity, si dhe skedarët `.csv` me të njëjtat kolona. Programi njeh `ID_for_Portal`, `Insurance Id`, `AltPatientID`, emrat veçmas ose `PatientName`, `Invoice No.`, `InvoiceNumber` dhe intervalin `Statement Period`. Numri i faturës përdoret për përputhjen me llogarinë në Cigna; `Claim Number` i brendshëm nuk e zëvendëson. Përdoren datat reale të shërbimit (`Date of Service`, `VisitDate` ose statement period), jo dritaret ±7 ditë `StartDate/EndDate` të Transformer-it. Identifikuesit ruajnë zerot në fillim. Fletët ndihmëse që fillojnë me `_` anashkalohen; disa fletë të mundshme të dhënash kërkojnë një skedar me vetëm një fletë të dhënash.
+The application processes AlayaCare and KanTime reports, searches for individual visits, extracts matching claim details, validates financial and patient information, and generates a standardized 34-column Excel report following the same reporting structure and business rules as the Waystar Claim Checker.
 
-Provat me daljet e prodhuara nga Transformer-i origjinal dhe udhëzimet për përsëritjen e tyre janë te [COLLECTION_TRANSFORMER_TEST_REPORT.md](COLLECTION_TRANSFORMER_TEST_REPORT.md). Testet e zakonshme përfshijnë kopje sintetike të nëntë varianteve të gjeneruara, kontrollin e 10,000 rreshtave dhe mbrojtjen nga formula të pallogaritura, datat e gabuara dhe humbja e saktësisë së identifikuesve numerikë në Excel.
+The system is designed around reliability, data integrity, execution recovery, and the reduction of repetitive manual healthcare billing tasks.
 
-Çdo rresht duhet të ketë emër, mbiemër, numër faturë, data reale dhe identifikuesin e pacientit që përdoret në Cigna. KanTime kërkon edhe DOB dhe kolonën e shumës së faturuar. Transformer-i mund të prodhojë skedarë pa demografi ose me `Not Found`; këto duhen plotësuar përpara automatizimit. Një `Client ID` ose `Account Number` i brendshëm nuk përdoret si MBI. File-t burim nuk ndryshohen; output-i ruan formatin ekzistues Claims. Leximi i formatit verifikohet me të dhëna sintetike; kontrolli në portalin real kërkon hyrje në Cigna.
+---
 
-## Instalimi ne nje kompjuter tjeter
+## Key Features
 
-Instalo Python 3.11–3.14 dhe Microsoft Edge, pastaj klono kete repo. Nga dosja e projektit, ne PowerShell:
+- Automated browser interaction using Python and Playwright
+- AlayaCare and KanTime integration
+- Collection Transformer v4.0.0 compatibility
+- Automated claim status verification
+- Payment and remittance extraction
+- Denial and remark code extraction
+- Multi-page result processing
+- Concurrent claim detail processing
+- Automated Excel and CSV processing
+- Persistent execution state
+- Automatic progress recovery after interruptions
+- Intelligent error handling and retry mechanisms
+- Encrypted local database storage
+- Real-time execution monitoring
+- Manual review exception handling
+- Automated Excel report generation
+- Input validation and data integrity protection
+- Session recovery and MFA support
+- Duplicate application instance prevention
+- Automated testing with synthetic datasets
+
+---
+
+## Technology Stack
+
+| Technology | Purpose |
+|---|---|
+| Python 3.11–3.14 | Core application logic |
+| Playwright | Browser automation |
+| Microsoft Edge | Portal interaction |
+| SQLite | Persistent execution state |
+| Windows DPAPI | Local data encryption |
+| DOM Extraction | Structured portal data extraction |
+| Excel / CSV | Input and reporting |
+| KanTime Engine | Automation orchestration |
+| Python unittest | Automated testing |
+| Git & GitHub | Version control |
+
+---
+
+## Automation Workflow
+
+```mermaid
+flowchart TD
+    A[Import Excel or CSV Report] --> B[Validate Input Data]
+    B --> C[Initialize Automation Engine]
+    C --> D[User Authentication and MFA]
+    D --> E[Process Individual Visit]
+    E --> F[Search Cigna Portal]
+    F --> G[Apply Service Date Filters]
+    G --> H[Process Result Pages]
+    H --> I{Matching Claims Found?}
+    I -->|Yes| J[Open Claim Details]
+    I -->|No| K[Record Not Found]
+    J --> L[Validate Claim Information]
+    L --> M[Extract Payment and Denial Details]
+    M --> N[Save Results to Database]
+    K --> N
+    N --> O[Generate Excel Output]
+    O --> P{More Visits?}
+    P -->|Yes| E
+    P -->|No| Q[Complete Execution]
+    F -->|Session Expired| R[Pause and Preserve Progress]
+    R --> D
+    L -->|Validation Error| S[Flag for Manual Review]
+    S --> N
+```
+
+---
+
+## Supported Input Formats
+
+The application supports `.xlsx` files generated by Collection Transformer v4.0.0 for:
+
+- AlayaCare
+- KanTime Aging
+- KanTime Invoice
+- HHAeXchange
+- Availity
+
+CSV files containing equivalent columns are also supported.
+
+The application recognizes the following column names and aliases:
+
+- `ID_for_Portal`
+- `Insurance Id`
+- `AltPatientID`
+- `PatientName`
+- `First Name`
+- `Last Name`
+- `Invoice No.`
+- `InvoiceNumber`
+- `Statement Period`
+- `Date of Service`
+- `VisitDate`
+
+The invoice number is used to match the corresponding provider account number in Cigna.
+
+An internal `Claim Number` cannot replace the invoice number.
+
+Actual service dates are used instead of the Transformer's extended ±7-day `StartDate/EndDate` search windows.
+
+Leading zeros in patient identifiers and financial references are preserved.
+
+Auxiliary worksheets beginning with `_` are automatically ignored.
+
+If multiple potential data worksheets are detected, the user must provide a workbook containing a single data worksheet.
+
+Testing performed against files generated by the original Transformer, together with reproducibility instructions, is documented in [COLLECTION_TRANSFORMER_TEST_REPORT.md](COLLECTION_TRANSFORMER_TEST_REPORT.md).
+
+The standard test suite includes synthetic copies of nine generated file variants, validation of 10,000 rows, and safeguards against unevaluated formulas, invalid dates, and numerical precision loss in Excel identifiers.
+
+### Required Input Data
+
+Each input row must contain:
+
+- First name
+- Last name
+- Invoice number
+- Actual service dates
+- Patient identifier recognized by Cigna
+
+KanTime additionally requires:
+
+- Date of Birth (DOB)
+- Billed amount column
+
+The Transformer may generate files containing missing demographic information or `Not Found` values.
+
+These fields must be completed before automation begins.
+
+An internal `Client ID` or `Account Number` is never used as an MBI.
+
+Source files remain unchanged throughout the automation process.
+
+The exported results preserve the existing Claims output structure.
+
+File format compatibility is verified using synthetic data. Live portal validation requires an authenticated Cigna session.
+
+---
+
+## Installation
+
+### System Requirements
+
+- Windows operating system
+- Python 3.11–3.14
+- Microsoft Edge
+- Authorized Cigna provider portal access
+
+### 1. Clone the Repository
+
+```powershell
+git clone https://github.com/erbakalli/cigna-claim-checker.git
+cd cigna-claim-checker
+```
+
+### 2. Create a Virtual Environment
 
 ```powershell
 py -3 -m venv .venv
+```
+
+### 3. Install Dependencies
+
+```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Hap `Cigna Claim Checker.cmd` me double click. `vendor/kantime-engine` perfshihet ne repo dhe instalohet nga `requirements.txt`. Hyrja ne Cigna/MFA behet ne kompjuterin e perdoruesit. Per testet lokale:
+### 4. Launch the Application
+
+Double-click:
+
+```text
+Cigna Claim Checker.cmd
+```
+
+Alternatively, the application entry point is:
+
+```text
+launch_cigna.py
+```
+
+The `vendor/kantime-engine` dependency is included in the repository and installed automatically through `requirements.txt`.
+
+Cigna authentication and multi-factor authentication (MFA) are completed locally by the authorized user.
+
+### 5. Run Local Tests
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -v
 ```
 
-## Perdorimi
+---
 
-1. Hap shortcut-in Cigna Claim Checker ne Desktop me double click.
-2. Zgjidh Separate automation window dhe Open Browser. Hyr ne Cigna dhe perfundo MFA, pastaj shko te Claims search.
-3. Zgjidh raportin AlayaCare .xlsx ose Kantime .xlsx/.csv. AlayaCare kerkon Claim #, Client Name, Member Number dhe Service Date From/To. Kantime kerkon First Name, Last Name, DOB, Insurance ID/MBI, Invoice No, Statement Period Start/End Date dhe Invoice Amount (ose aliaset CSV). Fleta e pare mund te jete bosh. Datat e pavlefshme bllokojne importin.
-4. Pas zgjedhjes se skedarit, GUI shfaq Analyzing Excel. Perpunimi behet vetem Row by row, sipas rendit te Excel-it. Start Automation vazhdon gjithe radhen. Lere dritaren e automatizimit te lire gjate punes.
-5. End Automation ndalon pas veprimit aktual. Start vazhdon nga vizita e pare e papermbaruar, edhe pas mbylljes/rinisjes se programit. New run nis nje kontroll te ri te raportit.
+## Usage
 
-Programi zgjedh Name/Cigna patient ID, ploteson emrin dhe Member Number, klikon Search, hap Claim details, zgjedh of Service dhe Custom date range, vendos datat e vizites dhe klikon Apply. Kontrollon te gjitha faqet e rezultateve. Gjendja bosh njihet vetem nga mesazhi i qarte i portalit; gabimet nuk shenohen Not Found.
+### Step 1 — Launch the Application
 
-Row by row kerkon cdo rresht vecmas sipas rendit te input-it, me identitetin dhe datat e sakta te atij rreshti. Nuk ka grupim apo metode By patient. Vlerat e pandryshuara te formularit verifikohen dhe mbahen pa i rishkruar, por Search dhe leximi i rezultateve behen serish per cdo rresht. Claims qe perputhen hapen deri ne 3 tabs njekohesisht; pastaj lexohet dhe mbyllet grupi para hapjes se grupit tjeter. Tabelat lexohen ne bllok dhe faqosja nuk rinis per cdo claim te se njejtes faqe. Remark codes, Payment/Check Number dhe Payment/Check Date lexohen nga claim-i perkates. GUI tregon rreshtin, datat, faqen e rezultateve, claim-in qe lexohet dhe kohen qe ka kaluar. Rezultati ruhet ne databaze dhe Excel pas cdo rreshti. Stop/Start ruan rezultatet dhe rifillon vetem rreshtat e paperfunduar. Preferenca e vjeter By patient migrohet automatikisht ne Row by row.
+Double-click the Cigna Claim Checker desktop shortcut.
 
-Per Kantime, programi zgjedh Date of birth/Cigna patient ID dhe perdor vetem DOB dhe MBI nga Insurance ID. Fushat e emrit, kur mbeten te dukshme, pastrohen perpara kerkimit. Emri ne raport shfaqet si reference. Pas kerkimit filtrohen datat e sherbimit dhe kontrollohen te gjitha faqet. Rezultati duhet te perputhet me MBI, DOB, intervalin e sakte DOS, Invoice No te plote dhe Invoice Amount kur eshte e pranishme. Client ID/Patient ID dhe ICN nuk perdoren si MBI. Kalimi perseri tek AlayaCare zgjedh Name/Cigna patient ID, ku DOB nuk perdoret.
+### Step 2 — Initialize Browser Session
 
-Cdo Search, Apply dhe ndryshim faqeje pret pergjigjen e vet te kerkimit Cigna; tabela e vizites se meparshme nuk merret si rezultat i ri. Trafiku i telemetrise nuk bllokon gatishmerine e claims. Kerkesat e deshtuara ose te paperfunduara te te dhenave bllokojne rezultatin; nuk kthehen ne Not Found. Kolonat e ndryshuara, identiteti/datat qe nuk lexohen dhe shumat e pavlefshme raportohen si gabime.
+Select:
 
-Importi refuzon Claim # bosh, identifikues te pavlefshem, kolona te dyfishuara, vlera Billed te pavlefshme dhe formula kritike pa rezultat te llogaritur. Per formula, hape input-in ne Excel, lejo llogaritjen dhe ruaje para importit. Billed bosh lejohet; zero ruhet si zero.
+- Separate automation window
+- Open Browser
 
-## Perputhja dhe output-i
+Sign in to Cigna, complete MFA, and navigate to Claims Search.
 
-Claim # AlayaCare pa prapashtesen e revisionit (p.sh. 74739 nga 74739 - 0) duhet te perputhet me Provider-assigned account number. Perputhen gjithashtu pacienti, Member Number dhe intervali i sakte i dates. Diferenca mes Billed te input-it dhe Cigna nuk e perjashton claim-in AlayaCare: Amount ruan input-in, Billed Amount ruan shumen Cigna dhe diferenca shenohet te Note(s)/ Follow Up. Kantime vazhdon te kerkoje edhe perputhjen e Invoice Amount kur eshte e pranishme. Internal Control # nuk perdoret si zevendesim i ketij rregulli. Te gjitha claims qe plotesojne kushtet hapen nga linku i tyre ne tab te perkohshem, perfshire claims processed dhe denied te te njejtit invoice. Detajet verifikohen para eksportit. Disa claims te nje invoice ruhen ne nje rresht me fusha te numeruara dhe te rreshtuara. Per te rikontrolluar rezultatet Not Found te ruajtura nga rregulli i vjeter, perdor New run.
+### Step 3 — Select Input Report
 
-Output-i ruhet pas cdo vizite prane input-it ne <input> - Claims Output/<input> - Claims.xlsx. Input-i origjinal nuk ndryshohet. Open Output File dhe Open Output Folder hapin rezultatin. Nese Excel e bllokon skedarin, ruhet versioni Updated; nese edhe ai eshte i hapur, provohen Updated 2, Updated 3 e me radhe. Eksportet pasuese riperdorin emrin e pare te shkrueshem. Karakteret e palejuara XML pastrohen nga teksti. Teksti mbi kufirin Excel prej 32,767 karakteresh jep gabim te qarte pa prere detajet dhe pa zevendesuar output-in ekzistues; rezultatet e ruajtura ne databaze mbeten per rikuperim.
+Select an AlayaCare `.xlsx` report or a KanTime `.xlsx` / `.csv` report.
 
-PaidAmount dhe Paid amount vijne nga Claim amount paid. Adj. dhe Balance jane Billed minus Paid. Amount ruan Billed te input-it. TRN dhe Claim ID / TRN jane numri Cigna. Invoice Date vjen nga Date Received; Finalized Date nga Date Processed; Payment/Check Date nga Payment Issued. Fushat qe mungojne mbeten bosh; zero ruhet si zero. Rejected/Return to provider dhe Suspense ndjekin rregullat e output-it reference. Kontrolli i perfunduar ka AutomationStatus Done, edhe kur statusi eshte Not Found. Mospërputhjet e identitetit/claim-it, te dhenat qe nuk lexohen dhe timeout-et pas riprovimeve ruhen me AutomationStatus Manual review, LastError dhe MANUAL REVIEW REQUIRED te Note(s)/ Follow Up. Te dhenat e paverifikuara te portalit nuk eksportohen. Procesi vazhdon me rreshtin tjeter; rreshtat Manual review numerohen si te perpunuar dhe nuk perseriten nga Start. Per nje kontroll te ri automatik perdor New run. Login/MFA, lidhja me browser-in dhe gabimet e ruajtjes mbeten arsye per pauze me progres te ruajtur.
+#### AlayaCare Required Columns
 
-Cdo claim i hapur kontrollohet edhe per Explanation of Remark Codes, pavaresisht statusit ose pageses. Te gjitha kodet (p.sh. PGR, MQH, PS1, IL1) dhe shpjegimet e plota ruhen te Denial Reason dhe Current Reason for Non - Payment, sipas rendit ne portal. Teksti informues dhe Remittance Reports nuk perfshihen. Kur procedurat jane ngarkuar dhe shumat jane verifikuar, mungesa e kolones Remark Codes (ose vlerat bosh/--) lejon qe claim-i pa seksion shpjegimesh te vazhdoje pa pritje dhe riprovime. Nje seksion i dukshem por bosh mbetet gabim. Kur ka kode ne procedura, shpjegimet e tyre jane te detyrueshme. Per te rilexuar edhe claims e perfunduara me versionin e vjeter, perdor New run.
+| Column | Description |
+|---|---|
+| Claim # | Claim reference |
+| Client Name | Patient name |
+| Member Number | Insurance identifier |
+| Service Date From | Beginning of service period |
+| Service Date To | End of service period |
 
-Tabelat lexohen ne grup nga DOM-i, duke ruajtur qelizat bosh, identifikuesit si tekst dhe colspan-et. Kjo shmang thirrjet e perseritura ne browser per cdo qelize. GUI shfaq edhe perqindje me nje shifer dhjetore dhe numerimin e vizitave te perfunduara, p.sh. 0.1% (1/1000).
+#### KanTime Required Columns
 
-Kur nje vizite ka disa claims qe perputhen, hapen deri ne 3 tabs detajesh para leximit, qe faqet te ngarkohen njekohesisht. Per 4 claims perdoret 3+1; per 7 perdoret 3+3+1. Pas leximit mbyllen tabs e grupit perpara se te hapet grupi tjeter. Cdo claim verifikohet me identitetin e vet dhe rezultatet ruhen ne rendin origjinal. Stop ose gabimet mbyllin tabs e perkohshme; vizita nuk shenohet Done pa u lexuar te gjitha claims e saj. GUI tregon hapjen dhe leximin e secilit claim.
+| Column | Description |
+|---|---|
+| First Name | Patient first name |
+| Last Name | Patient last name |
+| DOB | Date of birth |
+| Insurance ID / MBI | Insurance identifier |
+| Invoice No. | Invoice reference |
+| Statement Period Start Date | Beginning of service period |
+| Statement Period End Date | End of service period |
+| Invoice Amount | Original billed amount |
 
-## Rikthimi dhe diagnostikimi
+Equivalent CSV column aliases are supported.
 
-AD (Payment/Check Number) lexon Remittance Tracking Number nga Payment Details. Kur aty ka --, lexon Remittance Reports dhe lidh numrin me Payment Cleared / Payment Date; nuk perdor rendin e rreshtave. AE (Payment/Check Date) ruan Payment Issued, ose Payment Date nga remittance i lidhur kur data e leshimit mungon. Disa pagesa ruhen me numerim te perputhur ne AD/AE. Referencat ruhen si tekst me zerot ne fillim. Kur numri ose data mungon, eshte e palexueshme ose lidhja e remittance eshte e paqarte, automatizimi ruan te dhenat e verifikuara dhe vazhdon me rreshtin tjeter. Note(s)/ Follow Up merr MANUAL REVIEW REQUIRED dhe udhezimin qe punonjesi te kontrolloje Payment Details dhe Remittance Reports ne Cigna. Fushat e paverifikuara lihen bosh; rreshti ruhet si Done qe Start te mos ngece serish aty. Shuma e pageses merret nga Claim amount paid, jo nga depozita totale e remittance.
+The first worksheet may be empty.
 
-HTTP 401 trajtohet si sesion i refuzuar nga Cigna: programi provon nje rifreskim te faqes, pastaj kalon ne pauze nese hyrja ende nuk pranohet. Progresi ruhet dhe vizita e papermbaruar nuk shenohet Done ose Not Found. Hyr perseri ne dritaren e automatizimit, perfundo MFA, kthehu te Claims search dhe shtyp Start per te vazhduar; nuk duhet New run.
+Invalid dates prevent the file from being imported.
 
-Rezultati ruhet ne databazen lokale para eksportit Excel. Nese eksporti deshton pas ruajtjes, rinisja rinderton Excel pa kerkuar serish vizitat e perfunduara. Ndryshimi i permbajtjes se input-it identifikohet me hash dhe krijon run tjeter. Input-i dhe rezultatet ne databaze jane te enkriptuara me Windows DPAPI per perdoruesin aktual. Databaza eshte .local/engine/runs.sqlite3.
+### Step 4 — Start Automation
 
-Revisioni i validimit v2 hap nje run te ri per rezultatet e prodhuara nga revisioni v1, qe kontrollet e shtuara te mos anashkalohen nga progresi i vjeter. Run-et e vjetra ruhen ne databaze. Rihape programin pas perditesimit qe te ngarkohet kodi i ri.
+Once a file is selected, the graphical user interface displays:
 
-Gabimet kalimtare riprovohen deri ne 3 here me rilidhje te sesionit. Gabimet e identitetit nuk riprovohen automatikisht. Open Logs hap logjet e ekzekutimit. Logjet ruajne fazen, kohen dhe stack-un teknik pa kopjuar vlerat e pacientit apo call-log-un e papastruar te browser-it; screenshots automatike jane te caktivizuara. Gabimet e nisjes dhe GUI ruhen ne .local/diagnostics/Logs. launch_cigna.py vendos exception hooks dhe pengon dy instanca te programit.
+```text
+Analyzing Excel
+```
 
-## Kufij aktuale
+Processing runs exclusively in **Row by row** mode, following the original spreadsheet order.
 
-Use my open Edge nuk mbeshtet ende automatizimin. Claims per batch eshte fushe e rezervuar; Start kontrollon gjithe raportin. Login/MFA kerkon perdoruesin. Emrat AlayaCare pa presje ndahen ne fjalen e pare si First name dhe pjesen tjeter si Last name. Paneli i pacientit eshte vetem per shfaqje; korrigjimet behen ne raportin burim dhe pastaj skedari ringarkohet.
+Click **Start Automation** to process the entire queue.
 
-### Kantime
+Leave the automation browser window available while the application is running.
 
-`kantime_input.py` importon CSV/XLSX per kerkimin me DOB dhe MBI. Date of Service perdoret si interval nje-ditor; Statement Period Start/End Date si interval. Cdo rresht ruhet vecmas, perfshire pacientet e perseritur. Mungesa e DOB/MBI, datat e pavlefshme, shumat e pavlefshme, header-at e dyfishuar dhe formulat kritike pa rezultat bllokojne importin. Comments dhe Invoice Notes lexohen si fusha te vecanta. Kantime ka variant dhe revision te vecante ne databazen e enkriptuar; perdor te njejten ruajtje pas cdo vizite, rikuperim dhe output si AlayaCare.
+### Step 5 — Stop or Resume Execution
 
-Me 23/11/2026 u validua vetem importi i AR-se reale te dhene: 13 rreshta me DOB dhe Insurance ID. Kerkimi DOB/MBI, faqosja, perputhja DOS, eksporti dhe rikuperimi u testuan ne Edge me server lokal dhe te dhena sintetike. Formulari DOB identifikohet nga etiketa Date of birth/DOB dhe bllokon kerkimin nese mungon ose nuk eshte unik. Kjo rrjedhe nuk eshte verifikuar ende ne portalin real Cigna.
+| Action | Behavior |
+|---|---|
+| Start Automation | Starts or resumes processing |
+| End Automation | Stops after the current action |
+| New run | Initiates a fresh validation |
+| Open Output File | Opens the generated Excel report |
+| Open Output Folder | Opens the output directory |
+| Open Logs | Opens execution logs |
 
-## Verifikimi
+The application resumes processing from the first unfinished visit, even after it has been closed and restarted.
 
-Testet lokale: .venv/Scripts/python.exe -m unittest discover -q. Me 30/11/2026 kaluan 190 teste te plota dhe 18 prova shtese me 9 variante te gjeneruara nga Collection Transformer origjinal. Perfshihen prova ne Edge headless me server lokal dhe te dhena sintetike. Mbulohen importi, datat/epoch Excel, identifikuesit, shumat, kerkime te vonuara, gabime HTTP, faqosja, detajet, disa claims/pagesa, GUI, nisja dhe dy instanca, anulimi, riprovimi, rikuperimi i databazes, eksporti atomik, Excel i bllokuar dhe 10,000 rreshta input/output. Ky grup nuk lidhet me portalin real. Shih COLLECTION_TRANSFORMER_TEST_REPORT.md per rezultatet dhe komandat e riprodhimit.
+---
 
-Validimi me raport real eshte prove e vecante qe kerkon login/MFA. Shih ALAYACARE_TEST_REPORT.md per gjendjen dhe kufijte e verifikimit te fundit. Artefaktet reale te QA ruhen vetem ne .local/qa dhe nuk ngarkohen ne Git.
+## AlayaCare Search Workflow
 
-Projekti perdor vendor/kantime-engine si varesi lokale. Nuk kerkon kodin e projektit tjeter per t'u nisur. Nisja per debugger gjendet ne .vscode/launch.json; shortcut-i dhe Cigna Claim Checker.cmd hapin launch_cigna.py.
+The application automatically performs the following operations:
+
+1. Selects `Name/Cigna patient ID`.
+2. Enters the patient's name and Member Number.
+3. Clicks Search.
+4. Opens Claim Details.
+5. Selects `of Service`.
+6. Selects `Custom date range`.
+7. Enters the visit's service dates.
+8. Clicks Apply.
+9. Processes all available result pages.
+10. Identifies matching claims.
+11. Opens and validates claim details.
+12. Extracts financial and denial information.
+13. Saves verified results.
+
+An empty result is recognized only when the portal explicitly displays a no-results message.
+
+Technical errors are never classified as `Not Found`.
+
+---
+
+## Row-by-Row Processing
+
+Each input row is searched independently in its original order using the exact patient identity and service dates associated with that record.
+
+The application does not group records by patient.
+
+Unchanged form values are verified and retained without unnecessary rewriting.
+
+However, a new search and result extraction are performed for every row.
+
+Matching claims are opened in groups of up to three browser tabs simultaneously.
+
+Each group is processed and closed before the next group is opened.
+
+Tables are extracted in bulk, and pagination is not restarted for every claim on the same result page.
+
+The following information is extracted from its corresponding claim:
+
+- Claim status
+- Billed amount
+- Paid amount
+- Remark codes
+- Denial explanations
+- Payment/Check Number
+- Payment/Check Date
+- Claim reference
+- Processing dates
+
+### Real-Time Execution Monitoring
+
+The GUI displays:
+
+- Current input row
+- Current service dates
+- Current results page
+- Claim being processed
+- Elapsed execution time
+- Completed visits
+- Overall progress percentage
+
+Results are saved to the local database and Excel workbook after every row.
+
+Stopping and restarting the automation preserves completed results and resumes only unfinished records.
+
+The legacy `By patient` preference is automatically migrated to `Row by row` mode.
+
+---
+
+## KanTime Search Workflow
+
+For KanTime reports, the application selects:
+
+```text
+Date of birth/Cigna patient ID
+```
+
+The search uses only the patient's DOB and MBI extracted from the Insurance ID field.
+
+Any visible name fields are cleared before searching.
+
+The patient's name remains available as a reference in the report.
+
+After the initial search, service date filters are applied and all result pages are processed.
+
+### Matching Requirements
+
+A valid result must match:
+
+- MBI
+- Date of birth
+- Exact date-of-service interval
+- Complete invoice number
+- Invoice amount, when available
+
+The following identifiers are never used as substitutes for the MBI:
+
+- Client ID
+- Patient ID
+- ICN
+
+Switching back to AlayaCare automatically restores the `Name/Cigna patient ID` search method, where DOB is not required.
+
+---
+
+## Search Synchronization and Data Integrity
+
+Every Search, Apply, and pagination action waits for its corresponding Cigna search response.
+
+Results from a previously processed visit cannot be reused as fresh search results.
+
+Telemetry traffic does not prevent claim result processing.
+
+Failed or incomplete data requests prevent the application from accepting a result and are never converted into `Not Found` outcomes.
+
+The following conditions are reported as errors:
+
+- Unexpected column changes
+- Unreadable patient identities
+- Unreadable service dates
+- Invalid financial amounts
+- Incomplete search responses
+
+---
+
+## Input Validation
+
+The import process rejects:
+
+- Empty Claim # values
+- Invalid identifiers
+- Duplicate column headers
+- Invalid billed amounts
+- Invalid service dates
+- Critical formulas without calculated results
+
+If a workbook contains unevaluated formulas:
+
+1. Open the input workbook in Microsoft Excel.
+2. Allow all formulas to finish calculating.
+3. Save the workbook.
+4. Import the workbook again.
+
+Empty billed amounts are allowed.
+
+Numerical zero values are preserved as zero.
+
+---
+
+## Claim Matching and Output
+
+### AlayaCare Matching Rules
+
+The AlayaCare Claim #, excluding its revision suffix, must match the `Provider-assigned account number` in Cigna.
+
+Example:
+
+```text
+Input Claim #: 74739 - 0
+Normalized Claim #: 74739
+```
+
+The application also verifies:
+
+- Patient identity
+- Member Number
+- Exact service date interval
+
+A discrepancy between the input billed amount and the Cigna billed amount does not automatically disqualify an AlayaCare claim.
+
+The application preserves both values.
+
+| Output Field | Value |
+|---|---|
+| Amount | Original input billed amount |
+| Billed Amount | Cigna billed amount |
+| Note(s)/ Follow Up | Amount discrepancy details |
+
+KanTime continues to require an invoice amount match whenever the amount is available.
+
+The `Internal Control #` is never used as a substitute for the provider account number matching rule.
+
+### Multiple Matching Claims
+
+All claims satisfying the matching criteria are opened through their individual links in temporary browser tabs.
+
+This includes processed and denied claims associated with the same invoice.
+
+Claim details are validated before export.
+
+When multiple claims belong to a single invoice, they are stored in one output row using numbered and consistently aligned fields.
+
+To recheck previously saved `Not Found` results generated by older matching rules, select **New run**.
+
+---
+
+## Automated Excel Export
+
+Results are saved after every processed visit in a directory located alongside the original input file.
+
+```text
+<input> - Claims Output/
+    <input> - Claims.xlsx
+```
+
+The original input file remains unchanged.
+
+The following controls provide direct access to generated reports:
+
+- Open Output File
+- Open Output Folder
+
+### Locked Workbook Handling
+
+If Excel locks the output workbook, the application automatically creates an `Updated` version.
+
+If that version is also locked, additional versions are generated.
+
+```text
+Claims.xlsx
+Claims Updated.xlsx
+Claims Updated 2.xlsx
+Claims Updated 3.xlsx
+```
+
+Subsequent exports reuse the first available writable filename.
+
+### Export Protection
+
+Invalid XML characters are removed from exported text.
+
+Text exceeding Excel's 32,767-character cell limit generates an explicit error without truncating claim details or replacing the existing output file.
+
+Results already stored in the local database remain available for recovery.
+
+---
+
+## Output Field Mapping
+
+| Output Field | Data Source or Calculation |
+|---|---|
+| PaidAmount | Claim amount paid |
+| Paid amount | Claim amount paid |
+| Adj. | Billed − Paid |
+| Balance | Billed − Paid |
+| Amount | Original input billed amount |
+| Billed Amount | Cigna billed amount |
+| TRN | Cigna claim number |
+| Claim ID / TRN | Cigna claim number |
+| Invoice Date | Date Received |
+| Finalized Date | Date Processed |
+| Payment/Check Number | Remittance Tracking Number or matched remittance |
+| Payment/Check Date | Payment Issued or matched Payment Date |
+| Denial Reason | Remark codes and explanations |
+| Current Reason for Non-Payment | Remark codes and explanations |
+| Note(s)/ Follow Up | Discrepancies and manual review instructions |
+
+Missing values remain empty, while numerical zero values are preserved.
+
+`Rejected/Return to provider` and `Suspense` follow the reference output business rules.
+
+---
+
+## Automation Status and Manual Review
+
+A successfully completed search receives:
+
+```text
+AutomationStatus: Done
+```
+
+This also applies when the verified result is `Not Found`.
+
+Patient identity mismatches, claim mismatches, unreadable data, and timeouts that persist after retries are recorded using:
+
+```text
+AutomationStatus: Manual review
+LastError: <Error description>
+Note(s)/ Follow Up: MANUAL REVIEW REQUIRED
+```
+
+Unverified portal information is excluded from the export.
+
+The application automatically continues with the next input row.
+
+Records marked as `Manual review` are counted as processed and are not automatically repeated when Start is selected.
+
+Use **New run** to perform a fresh automated validation.
+
+### Execution Status Behavior
+
+| Condition | Application Behavior |
+|---|---|
+| Successfully verified claim | Done |
+| Confirmed empty result | Done / Not Found |
+| Patient identity mismatch | Manual review |
+| Unresolved claim mismatch | Manual review |
+| Unreadable claim information | Manual review |
+| Timeout after retries | Manual review |
+| Missing payment reference | Done with manual review note |
+| Expired authentication session | Pause and preserve progress |
+| Browser connection failure | Pause and preserve progress |
+| Database or persistence failure | Pause and preserve progress |
+
+---
+
+## Remark Code Extraction
+
+Every opened claim is checked for an **Explanation of Remark Codes** section, regardless of its payment status.
+
+All available codes and their complete explanations are extracted, including codes such as:
+
+- PGR
+- MQH
+- PS1
+- IL1
+
+The information is stored in:
+
+- `Denial Reason`
+- `Current Reason for Non - Payment`
+
+The original portal ordering is preserved.
+
+Informational text and unrelated Remittance Reports content are excluded.
+
+When procedure information has loaded successfully and financial amounts have been verified, a missing Remark Codes column or empty values such as `--` allow claims without an explanation section to continue without unnecessary delays or retries.
+
+A visible but empty explanation section is treated as an error.
+
+When procedure-level remark codes exist, their corresponding explanations are mandatory.
+
+Use **New run** to reprocess completed claims generated by an older application version.
+
+---
+
+## Performance Optimization
+
+### Bulk DOM Extraction
+
+Portal tables are extracted in bulk directly from the Document Object Model (DOM) while preserving:
+
+- Empty cells
+- Text-based identifiers
+- Column spans (`colspan`)
+- Original table structure
+
+This reduces repeated browser communication for individual table cells.
+
+The GUI also displays progress percentages with one decimal place and the number of completed visits.
+
+Example:
+
+```text
+0.1% (1/1000)
+```
+
+### Concurrent Claim Detail Processing
+
+When a visit contains multiple matching claims, the application opens up to three claim detail tabs simultaneously, allowing pages to load concurrently.
+
+| Matching Claims | Processing Groups |
+|---|---|
+| 1 | 1 |
+| 3 | 3 |
+| 4 | 3 + 1 |
+| 7 | 3 + 3 + 1 |
+| 10 | 3 + 3 + 3 + 1 |
+
+Each group of temporary tabs is closed before the next group is opened.
+
+Every claim is independently validated against its expected identity, and results are preserved in their original order.
+
+Stopping the automation or encountering an error automatically closes temporary tabs.
+
+A visit cannot be marked as `Done` until all associated claims have been processed successfully.
+
+The GUI displays both the opening and extraction stages for each claim.
+
+---
+
+## Payment and Remittance Matching
+
+Column `AD` (`Payment/Check Number`) extracts the `Remittance Tracking Number` from Payment Details.
+
+When the value is `--`, the application searches Remittance Reports and matches the payment reference using `Payment Cleared` and `Payment Date`.
+
+Matching is based on payment information rather than the physical row order.
+
+Column `AE` (`Payment/Check Date`) stores the `Payment Issued` date.
+
+When the issuance date is unavailable, the application uses the `Payment Date` from the corresponding remittance.
+
+Multiple payments are stored using consistently aligned numbering across columns AD and AE.
+
+Payment references are preserved as text to maintain leading zeros.
+
+If a payment number or date is missing, unreadable, or associated with an ambiguous remittance match, the application saves the verified information and continues processing the next row.
+
+The following flag is added to `Note(s)/ Follow Up`:
+
+```text
+MANUAL REVIEW REQUIRED
+```
+
+The note instructs the billing specialist to review Payment Details and Remittance Reports directly in Cigna.
+
+Unverified fields remain empty, and the record is saved as `Done` to prevent repeated processing of the same unresolved payment information.
+
+The payment amount is extracted from `Claim amount paid`, rather than the total remittance deposit.
+
+---
+
+## Recovery and Fault Tolerance
+
+### Session Recovery
+
+An HTTP `401 Unauthorized` response is treated as a rejected Cigna session.
+
+The application attempts a single page refresh.
+
+If authentication is still rejected, automation is paused.
+
+Existing progress is preserved, and the unfinished visit is not classified as either `Done` or `Not Found`.
+
+To resume execution:
+
+1. Sign in again through the automation browser.
+2. Complete MFA.
+3. Return to Claims Search.
+4. Click Start.
+
+A new execution run is not required.
+
+### Persistent Progress and Database Recovery
+
+Every result is committed to the local database before Excel export.
+
+If the Excel export fails after the database transaction has completed, restarting the application automatically reconstructs the output workbook without repeating completed portal searches.
+
+Changes to the input file's content are detected through hashing and automatically create a separate execution run.
+
+Input data and stored results are encrypted using Windows Data Protection API (DPAPI) for the current Windows user.
+
+The local SQLite database is located at:
+
+```text
+.local/engine/runs.sqlite3
+```
+
+### Recovery Architecture
+
+```mermaid
+flowchart TD
+    A[Process Visit] --> B[Validate Results]
+    B --> C[Save to Encrypted SQLite Database]
+    C --> D[Export to Excel]
+    D --> E{Export Successful?}
+    E -->|Yes| F[Continue to Next Visit]
+    E -->|No| G[Preserve Database Results]
+    G --> H[Restart Application]
+    H --> I[Reconstruct Excel Output]
+    I --> F
+    A -->|Unexpected Interruption| J[Load Saved Execution State]
+    J --> K[Identify First Unfinished Visit]
+    K --> A
+```
+
+### Validation Version Management
+
+Validation revision `v2` creates a new execution run for results previously generated by revision `v1`.
+
+This ensures that newly introduced validation rules cannot be bypassed through previously saved execution progress.
+
+Historical runs remain available in the database.
+
+Restart the application after updating to ensure the latest implementation is loaded.
+
+### Error Handling and Logging
+
+Transient errors are automatically retried up to three times, including session reconnection attempts.
+
+Patient identity mismatches are not automatically retried.
+
+The **Open Logs** button provides access to execution logs.
+
+Logs contain:
+
+- Execution stage
+- Timing information
+- Technical stack traces
+- Diagnostic information
+
+Patient values and unsanitized browser call logs are excluded from diagnostic logs.
+
+Automatic screenshots are disabled.
+
+Startup and GUI errors are stored in:
+
+```text
+.local/diagnostics/Logs
+```
+
+The `launch_cigna.py` entry point installs global exception handlers and prevents multiple application instances from running simultaneously.
+
+---
+
+## Security and Data Protection
+
+The application incorporates several safeguards designed to protect sensitive healthcare and financial information.
+
+- Local database encryption using Windows DPAPI
+- User-specific encrypted storage
+- Manual authentication and MFA
+- Preservation of original input files
+- Exclusion of patient values from diagnostic logs
+- Automatic screenshot capture disabled
+- Validation before exporting claim information
+- Protection against incomplete portal responses
+- Persistent progress recovery
+- Local storage of QA artifacts
+- Exclusion of real QA artifacts from Git
+
+The application is intended exclusively for authorized users with legitimate access to the relevant healthcare systems.
+
+Organizations deploying the application are responsible for ensuring that their environment, access permissions, data handling procedures, and exported reports comply with applicable privacy and security requirements.
+
+---
+
+## Current Limitations
+
+- `Use my open Edge` does not currently support automation.
+- `Claims per batch` is a reserved field.
+- The Start action processes the entire report.
+- Login and MFA require user interaction.
+- AlayaCare patient names without commas are parsed using the first word as the first name and the remaining words as the last name.
+- The patient information panel is read-only.
+- Data corrections must be performed in the original source report, followed by reimporting the file.
+
+---
+
+## KanTime Integration
+
+The `kantime_input.py` module imports CSV and XLSX files for DOB and MBI-based searches.
+
+`Date of Service` is interpreted as a single-day interval.
+
+`Statement Period Start/End Date` is interpreted as a date range.
+
+Every input row is stored independently, including repeated patients.
+
+The following conditions prevent file import:
+
+- Missing DOB
+- Missing MBI
+- Invalid dates
+- Invalid financial amounts
+- Duplicate headers
+- Critical formulas without calculated values
+
+`Comments` and `Invoice Notes` are preserved as separate fields.
+
+KanTime uses a dedicated variant and validation revision within the encrypted database while sharing the same per-visit persistence, recovery, and reporting mechanisms as AlayaCare.
+
+### KanTime Validation Status
+
+On November 23, 2026, the import of a real accounts receivable report containing 13 rows with DOB and Insurance ID was validated.
+
+The following functionality was tested in Microsoft Edge using a local server and synthetic data:
+
+- DOB/MBI searches
+- Pagination
+- Date-of-service matching
+- Excel export
+- Execution recovery
+
+The DOB search field is identified through the `Date of birth/DOB` label.
+
+Automation is blocked if the field is missing or cannot be uniquely identified.
+
+> **Validation Notice**
+>
+> The KanTime DOB/MBI search workflow has not yet been verified against the live Cigna portal.
+
+---
+
+## Testing and Verification
+
+Run the local test suite using:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -q
+```
+
+### Test Results
+
+As of November 30, 2026:
+
+| Test Category | Result |
+|---|---:|
+| Main test suite | 190 passed |
+| Additional Transformer tests | 18 passed |
+| Total tests passed | 208 |
+| Generated input variants | 9 |
+| Large dataset validation | 10,000 rows |
+
+The test suite includes headless Microsoft Edge browser tests using a local server and synthetic data.
+
+### Test Coverage
+
+- Excel and CSV import
+- Excel date and epoch handling
+- Identifier preservation
+- Financial amount validation
+- Delayed search responses
+- HTTP error handling
+- Pagination
+- Claim detail extraction
+- Multiple claims and payments
+- GUI functionality
+- Application startup
+- Multiple-instance prevention
+- Execution cancellation
+- Automatic retries
+- Database recovery
+- Atomic Excel export
+- Locked Excel workbooks
+- Processing of 10,000 input and output rows
+
+The automated test suite does not connect to the live Cigna portal.
+
+Refer to [COLLECTION_TRANSFORMER_TEST_REPORT.md](COLLECTION_TRANSFORMER_TEST_REPORT.md) for detailed results and reproducible testing instructions.
+
+Live validation using real reports is performed separately and requires authenticated access and MFA.
+
+Refer to [ALAYACARE_TEST_REPORT.md](ALAYACARE_TEST_REPORT.md) for the latest validation status and documented limitations.
+
+Real QA artifacts are stored exclusively in:
+
+```text
+.local/qa
+```
+
+These artifacts are excluded from Git.
+
+---
+
+## Project Dependencies
+
+The application uses `vendor/kantime-engine` as a bundled local dependency.
+
+It does not require another project's source code to run.
+
+The debugger configuration is available at:
+
+```text
+.vscode/launch.json
+```
+
+Both the desktop shortcut and `Cigna Claim Checker.cmd` execute:
+
+```text
+launch_cigna.py
+```
+
+---
+
+## Business Value
+
+Cigna Claim Checker is designed to help healthcare billing and revenue cycle management teams automate repetitive operational tasks.
+
+The application aims to:
+
+- Reduce manual claim verification workload
+- Minimize repetitive portal navigation
+- Improve consistency in payment reconciliation
+- Reduce manual data-entry errors
+- Simplify denial identification
+- Standardize financial reporting
+- Preserve progress during unexpected interruptions
+- Identify exceptions requiring human intervention
+- Improve visibility into outstanding claims
+- Support scalable healthcare billing operations
+
+By combining browser automation, structured data extraction, financial validation, and persistent execution recovery, the application enables billing teams to focus on exceptions, collections, and resolution activities.
+
+---
+
+## Author
+
+**Erastus Bakalli**
+
+Software Developer | RPA Developer | Healthcare Automation
+
+Specializing in:
+
+- Python Development
+- Robotic Process Automation
+- Browser Automation
+- Healthcare IT
+- Financial Data Reconciliation
+- Excel Automation
+- Workflow Optimization
+- Data Processing and Reporting
+
+**GitHub:** [github.com/erbakalli](https://github.com/erbakalli)
+
+**LinkedIn:** [linkedin.com/in/erastusbakalli](https://www.linkedin.com/in/erastusbakalli/)
+
+---
+
+## Disclaimer
+
+This project is an independently developed automation solution intended for authorized healthcare billing workflows.
+
+It is not affiliated with, endorsed by, or officially maintained by Cigna, AlayaCare, KanTime, HHAeXchange, Availity, or Waystar.
+
+All trademarks and product names belong to their respective owners.
+
+No real patient information should be included in public repositories, demonstration files, screenshots, or publicly shared test datasets.
