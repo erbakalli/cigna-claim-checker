@@ -35,27 +35,26 @@ class SearchAutomationMixin:
         self.member_number = tk.StringVar()
         self.dob = tk.StringVar()
         self.search_preview = tk.StringVar()
-        outer = self.winfo_children()[-1]
-        lower = outer.grid_slaves(row=6, column=0)[0]
-        preview = tk.LabelFrame(lower, text="Patient search", bg=self.SURFACE,
-                               fg=self.MUTED, font=("Segoe UI", 9),
-                               relief="solid", bd=1, padx=14, pady=10)
-        preview.grid(row=3, column=0, sticky="ew", pady=(12, 0))
-        preview.columnconfigure(1, weight=1)
+        preview = tk.Frame(self.details_panel, bg=self.SURFACE,
+                           highlightbackground=self.BORDER, highlightthickness=1, padx=12, pady=9)
+        preview.grid(row=0, column=0, sticky="ew", pady=(2, 0))
+        tk.Label(preview, text="Current Patient", bg=self.SURFACE, fg=self.TEXT,
+                 font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
         tk.Label(preview, textvariable=self.search_preview, bg=self.SURFACE,
-                 fg=self.PRIMARY, font=("Segoe UI", 9), wraplength=630,
-                 anchor="w", justify="left").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
-        for row, (label, variable) in enumerate((("First name", self.first_name),
+                 fg=self.MUTED, font=("Segoe UI", 9), wraplength=800,
+                 anchor="w", justify="left").grid(row=1, column=0, columnspan=4, sticky="ew", pady=(3, 6))
+        for column, (label, variable) in enumerate((("First name", self.first_name),
                 ("Last name", self.last_name), ("Member Number / MBI", self.member_number),
-                ("DOB (MM/DD/YYYY)", self.dob)), 1):
+                ("DOB (MM/DD/YYYY)", self.dob))):
+            preview.columnconfigure(column, weight=1, uniform="patient")
             tk.Label(preview, text=label, bg=self.SURFACE, fg=self.MUTED,
-                     font=("Segoe UI", 9)).grid(row=row, column=0, sticky="w", padx=(0, 24))
+                     font=("Segoe UI", 9), anchor="w").grid(row=2, column=column, sticky="ew")
             tk.Label(preview, textvariable=variable, bg=self.SURFACE, fg=self.TEXT,
-                     font=("Segoe UI", 10), anchor="w").grid(row=row, column=1, sticky="ew", pady=4)
+                     font=("Segoe UI", 10), anchor="w").grid(row=3, column=column, sticky="ew", pady=(2, 0))
         self.protocol("WM_DELETE_WINDOW", self._close_search_ui)
-        self.new_run_button = ttk.Button(self.rows_label.master, text="New run", command=self._new_run, state="disabled")
+        self.new_run_button = ttk.Button(self.rows_label.master, text="New run", command=self._new_run, state="disabled", style="Utility.TButton")
         self.new_run_button.pack(side="right", padx=6)
-        self.logs_button = ttk.Button(self.rows_label.master, text="Open Logs", command=self._open_logs)
+        self.logs_button = ttk.Button(self.rows_label.master, text="Open Logs", command=self._open_logs, style="Utility.TButton")
         self.logs_button.pack(side="right")
 
     def _update_mode_hint(self):
@@ -152,6 +151,11 @@ class SearchAutomationMixin:
             messagebox.showinfo(self.title(), "Click Open Browser and sign in to Cigna before Start.", parent=self)
             return
         patients = list(self.report.patients[self.patient_index:])
+        try:
+            batch_limit = self._current_settings().batch_size
+        except ValueError as error:
+            messagebox.showerror(self.title(), str(error), parent=self)
+            return
         self._search_cancel = CancellationToken()
         self._search_running = True
         self._worker_started = self._last_worker_update = time.monotonic()
@@ -164,6 +168,7 @@ class SearchAutomationMixin:
             args=(self.browser_session, patients, self.patient_index, self._search_cancel,
                   self._search_results, self.search_pause_seconds, self.input_path,
                   tuple(self.output_records.values()), self.run_id, self.state_root),
+            kwargs={"output_dir": self.output_dir, "batch_limit": batch_limit},
             daemon=True)
         self._search_thread.start()
         self.after(100, self._poll_search)
@@ -246,7 +251,11 @@ class SearchAutomationMixin:
             manual = sum(row.get('AutomationStatus') == 'Manual review' or
                          'MANUAL REVIEW REQUIRED' in str(row.get('Note(s)/ Follow Up', ''))
                          for row in self.output_records.values())
-            self.progress_status.set(f"Finished: {self.patient_index} visits processed; {manual} need manual review. Open Output File to review the Claims report.")
+            if self.report and self.patient_index < len(self.report.patients):
+                self.activity_status.set("Batch complete | progress saved")
+                self.progress_status.set(f"Batch complete: {self.patient_index}/{len(self.report.patients)} visits processed; {manual} need manual review. Select Start Checking for the next batch.")
+            else:
+                self.progress_status.set(f"Finished: {self.patient_index} visits processed; {manual} need manual review. Open Report to review the Claims report.")
         elif event == "stopped":
             self.progress_status.set("Stopped. Start resumes with the next unsubmitted patient.")
         elif event == "auth_required":

@@ -176,7 +176,7 @@ def submit_patient_search(page, first_name, last_name, member_number, cancellati
 
 def run_patient_searches(session, patients, start_index, cancellation, events, pause_seconds=1,
                          input_path=None, prior_rows=(), run_id=None, state_root=None,
-                         max_attempts=3, retry_delay=2):
+                         max_attempts=3, retry_delay=2, output_dir=None, batch_limit=None):
     """Recover durable rows; retry transient read failures; checkpoint every visit."""
     stage = "Preparing diagnostics and saved progress"
     rows = {}
@@ -189,7 +189,7 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
             durable.commit(current_record, row)
         rows[row["Sr #"]] = row
         if input_path is not None:
-            path = write_claims_workbook(input_path, rows=[rows[key] for key in sorted(rows)])
+            path = write_claims_workbook(input_path, rows=[rows[key] for key in sorted(rows)], output_dir=output_dir)
             events.put(("output", None, path))
         events.put(("record", None, row))
 
@@ -211,7 +211,7 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
         # Rebuild Excel from committed DB results after a crash during export.
         if rows and input_path is not None:
             stage = "Restoring the Claims output workbook"
-            path = write_claims_workbook(input_path, rows=[rows[key] for key in sorted(rows)])
+            path = write_claims_workbook(input_path, rows=[rows[key] for key in sorted(rows)], output_dir=output_dir)
             events.put(("output", None, path))
         cancellation.raise_if_cancelled()
         stage = "Preparing Excel rows"
@@ -220,6 +220,10 @@ def run_patient_searches(session, patients, start_index, cancellation, events, p
         if durable and patients:
             indexed = [(index, patients[0] if index == start_index else patient) for index, patient in indexed]
         entries = sorted(indexed, key=lambda item: item[0])
+        if batch_limit is not None:
+            if type(batch_limit) is not int or not 1 <= batch_limit <= 1000:
+                raise ValueError("Claims per batch must be between 1 and 1000, or blank for all.")
+            entries = entries[:batch_limit]
         events.put(('plan', None, len(entries)))
         sequence = iter(enumerate(entries))
         page = None

@@ -817,8 +817,8 @@ Organizations deploying the application are responsible for ensuring that their 
 ## Current Limitations
 
 - `Use my open Edge` does not currently support automation.
-- `Claims per batch` is a reserved field.
-- The Start action processes the entire report.
+- `Claims per batch` limits each run to 1–1000 visits; leave it blank to process all remaining visits.
+- After a batch finishes, select `Start Checking` to continue the next batch with saved progress.
 - Login and MFA require user interaction.
 - AlayaCare patient names without commas are parsed using the first word as the first name and the remaining words as the last name.
 - The patient information panel is read-only.

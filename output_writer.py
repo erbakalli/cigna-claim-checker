@@ -273,6 +273,8 @@ def write_claims_workbook(
     input_path: Path,
     columns: Sequence[str] = CLAIM_OUTPUT_COLUMNS,
     rows: Iterable[Mapping[str, Any]] = (),
+    *,
+    output_dir: Path | None = None,
 ) -> Path:
     """Write normalized invoice rows to a Claims workbook without changing input."""
     if not columns:
@@ -287,7 +289,8 @@ def write_claims_workbook(
             + "."
         )
 
-    output_dir = input_path.parent / f"{input_path.stem} - Claims Output"
+    output_dir = (Path(output_dir) if output_dir is not None
+                  else input_path.parent / f"{input_path.stem} - Claims Output")
     output_dir.mkdir(parents=True, exist_ok=True)
     destination = output_dir / f"{input_path.stem} - Claims.xlsx"
     temporary_path: Path | None = None

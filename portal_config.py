@@ -21,7 +21,7 @@ class PortalSettings:
     search_url: str = "https://cignaforhcp.cigna.com/app/claim/search"
     dashboard_url: str = "https://cignaforhcp.cigna.com/app/dashboard"
     browser_mode: str = BROWSER_MODES[0]
-    batch_size: int = 10
+    batch_size: int | None = 10
     processing_mode: str = PROCESSING_MODES[0]
 
     def validate(self):
@@ -36,8 +36,8 @@ class PortalSettings:
             raise ValueError("Choose a supported browser mode.")
         if self.processing_mode not in PROCESSING_MODES:
             raise ValueError('Only Row by row processing is supported.')
-        if type(self.batch_size) is not int or not 1 <= self.batch_size <= 1000:
-            raise ValueError("Claims per batch must be between 1 and 1000.")
+        if self.batch_size is not None and (type(self.batch_size) is not int or not 1 <= self.batch_size <= 1000):
+            raise ValueError("Claims per batch must be between 1 and 1000, or blank for all.")
 
 
 def load_settings(path=SETTINGS_PATH):

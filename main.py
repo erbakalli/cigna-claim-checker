@@ -1,5 +1,6 @@
 ﻿"""Cigna desktop shell; input and portal integration are deliberately pending."""
 import os
+import ctypes
 import queue
 import threading
 import tkinter as tk
@@ -11,20 +12,28 @@ from search_ui import SearchAutomationMixin
 from ui_tooltip import ToolTip
 
 APP_NAME = "Cigna Claim Checker"
+APP_ID = "Cigna.ClaimChecker.Desktop"
+APP_ICON = Path(__file__).resolve().parent / "assets" / "cigna.ico"
 
 
 class ClaimCheckerApp(SearchAutomationMixin, tk.Tk):
-    BG, SURFACE, BORDER = "#FAFAFA", "#FFFFFF", "#E5E7EB"
-    TEXT, MUTED, PRIMARY = "#111827", "#6B7280", "#075985"
+    BG, SURFACE, BORDER = "#FFFFFF", "#FFFFFF", "#D4DFEE"
+    TEXT, MUTED, PRIMARY = "#122D55", "#576E8C", "#0033FF"
+    GREEN, PALE = "#00B950", "#EDF2F8"
 
     def __init__(self):
+        if os.name == "nt":
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
         super().__init__()
         self.title(APP_NAME)
-        self.geometry("760x840")
-        self.minsize(720, 700)
+        self.iconbitmap(default=str(APP_ICON))
+        self.iconbitmap(str(APP_ICON))
+        self.geometry("1060x940")
+        self.minsize(900, 880)
         self.configure(bg=self.BG)
         self.input_path = None
         self.output_path = None
+        self.output_dir = None
         self.browser_session = None
         self._browser_results = queue.Queue()
         self._browser_opening = False
@@ -34,10 +43,11 @@ class ClaimCheckerApp(SearchAutomationMixin, tk.Tk):
         except ValueError as error:
             self.settings = PortalSettings()
             settings_error = str(error)
-        self.input_label = tk.StringVar(value="Click to select an input file")
+        self.input_label = tk.StringVar(value="")
+        self.output_folder_label = tk.StringVar()
         self.browser_mode = tk.StringVar(value=BROWSER_MODES[0])
         self.activity_status = tk.StringVar(value='Ready')
-        self.batch_size = tk.StringVar(value="10")
+        self.batch_size = tk.StringVar(value="" if self.settings.batch_size is None else str(self.settings.batch_size))
         self.progress_status = tk.StringVar(value="Waiting to start")
         self.current_claim_var = tk.StringVar(value="Waiting to start")
         self._build_ui()
@@ -58,94 +68,49 @@ class ClaimCheckerApp(SearchAutomationMixin, tk.Tk):
         return tk.Label(parent, text=text, bg=self.BG, fg=self.TEXT,
                         font=("Segoe UI", 10), **kwargs)
 
-    def _button(self, parent, text, command, color):
-        return tk.Button(parent, text=text, command=command,
-                         font=("Segoe UI", 10, "bold"), bg=color, fg="white",
-                         disabledforeground="white", activebackground=color,
-                         activeforeground="white", relief="flat", padx=6,
-                         pady=7, cursor="hand2")
-
     def _build_ui(self):
-        style = ttk.Style(self)
-        style.theme_use("clam")
-        style.configure("Engine.Horizontal.TProgressbar", troughcolor=self.BORDER,
-                        background=self.PRIMARY, thickness=14)
-        outer = tk.Frame(self, bg=self.BG, padx=22, pady=16)
-        outer.pack(fill="both", expand=True)
-        outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(6, weight=1)
-        self._label(outer, "Collection Transformer / AlayaCare / Kantime — check visits and save Claims output.",
-                    anchor="w").grid(row=1, column=0, sticky="ew", pady=(2, 12))
-        form = tk.Frame(outer, bg=self.BG)
-        form.grid(row=2, column=0, sticky="ew")
-        form.columnconfigure(1, weight=1)
-        for row, text in enumerate(("Input file (click to select)", "Claims per batch")):
-            label = self._label(form, text, anchor="w")
-            label.grid(row=row, column=0, sticky="w", padx=(0, 12), pady=5)
-            if row == 0:
-                label.configure(cursor="hand2")
-                label.bind("<Button-1>", lambda event: self._choose_input())
-        entry = tk.Entry(form, textvariable=self.input_label, state="readonly",
-                         readonlybackground=self.SURFACE, fg=self.TEXT,
-                         font=("Segoe UI", 10), relief="solid", bd=1, cursor="hand2")
-        entry.grid(row=0, column=1, sticky="ew", ipady=7, pady=5)
-        entry.bind("<Button-1>", lambda event: self._choose_input())
-        entry.bind("<Return>", lambda event: self._choose_input())
-        ttk.Spinbox(form, from_=1, to=1000, textvariable=self.batch_size,
-                    font=("Segoe UI", 10)).grid(row=1, column=1, sticky="ew", pady=5)
-        settings_row = tk.Frame(outer, bg=self.BG)
-        settings_row.grid(row=3, column=0, sticky="ew", pady=(10, 8))
-        self.rows_label = self._label(settings_row, "Rows: —", anchor="w")
-        self.rows_label.pack(side="left")
-        self.portal_settings_button = tk.Button(
-            settings_row, text="⚙", command=self._configure_portal,
-            font=("Segoe UI Symbol", 16), bg=self.BG, fg=self.MUTED,
-            activebackground=self.BG, activeforeground=self.TEXT,
-            relief="flat", overrelief="flat", borderwidth=0,
-            highlightthickness=0, padx=4, pady=0, cursor="hand2")
-        self.portal_settings_button.pack(side="right")
-        controls = tk.Frame(outer, bg=self.BG)
-        controls.grid(row=5, column=0, sticky="ew")
-        buttons = self.action_buttons = tk.Frame(controls, bg=self.BG)
-        buttons.pack(fill="x", pady=(4, 12))
-        self.open_button = self._button(buttons, "Open Browser", self._open_browser, "#3D5A73")
-        self.start_button = self._button(buttons, "Start Automation", self._start, "#42745B")
-        self.stop_button = self._button(buttons, "End Automation", self._stop, "#96545B")
-        self.start_button.configure(state="disabled")
-        self.stop_button.configure(state="disabled")
-        self.output_file_button = self._button(buttons, "Open Output File", self._open_output_file, "#475569")
-        for column, button in enumerate((self.open_button, self.start_button, self.stop_button,
-                                         self.output_file_button)):
-            buttons.columnconfigure(column, weight=1)
-            button.grid(row=0, column=column, sticky="nsew", padx=(0, 8 if column < 3 else 0))
+        from desktop_ui import build_ui
+        build_ui(self)
+
+    def _append_activity(self, variable, *_):
+        from datetime import datetime
+        message = self.getvar(variable)
+        if not message or message == self._last_activity:
+            return
+        self._last_activity = message
+        self.activity_log.configure(state="normal")
+        self.activity_log.insert("end", f"{datetime.now():%H:%M:%S}  {message}\n")
+        if int(self.activity_log.index("end-1c").split(".")[0]) > 2000:
+            self.activity_log.delete("1.0", "2.0")
+        self.activity_log.see("end")
+        self.activity_log.configure(state="disabled")
+
+    def _copy_activity_log(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.activity_log.get("1.0", "end-1c"))
+
+    def _open_output_folder(self):
+        self._open_path(self.output_path.parent if self.output_path else None)
+
+    def _choose_output_folder(self):
+        if self._search_running:
+            return
+        selected = filedialog.askdirectory(parent=self, title="Choose output folder",
+            initialdir=str(self.output_dir or (self.input_path.parent if self.input_path else Path.home())),
+            mustexist=True)
+        if not selected:
+            return
+        self.output_dir = Path(selected)
+        self.output_folder_label.set(str(self.output_dir))
+        self.output_path = None
         self._update_output_buttons()
-        progress = tk.Frame(controls, bg=self.SURFACE, highlightthickness=1,
-                            highlightbackground=self.BORDER, padx=14, pady=10)
-        progress.pack(fill="x")
-        tk.Label(progress, text="Automation Progress", font=("Segoe UI", 10, "bold"),
-                 bg=self.SURFACE, fg=self.TEXT).pack(anchor="w")
-        self.percent_label = tk.Label(progress, text="0%", font=("Segoe UI", 10, "bold"), bg=self.SURFACE,
-                                      fg=self.PRIMARY)
-        self.percent_label.place(relx=1, x=0, y=0, anchor="ne")
-        self.progress = ttk.Progressbar(progress, maximum=100, value=0,
-                                       style="Engine.Horizontal.TProgressbar")
-        self.progress.pack(fill="x", pady=(9, 5))
-        tk.Label(progress, textvariable=self.progress_status, bg=self.SURFACE,
-                 fg=self.MUTED, font=("Segoe UI", 9), anchor="w", wraplength=680, justify='left').pack(fill="x")
-        tk.Label(progress, textvariable=self.activity_status, bg=self.SURFACE,
-                 fg=self.MUTED, font=('Segoe UI', 9), anchor='w').pack(fill='x', pady=(3, 0))
-        lower = tk.Frame(outer, bg=self.BG)
-        lower.grid(row=6, column=0, sticky="nsew", pady=(8, 0))
-        lower.columnconfigure(0, weight=1)
-        lower.rowconfigure(4, weight=1)
-        tk.Label(lower, text="Open Browser, then sign in to Cigna and complete MFA. "
-                 "Use Separate automation window. Start checks every visit and saves the Claims output automatically.", justify="left", wraplength=650,
-                 anchor="w", font=("Segoe UI", 9), bg="#EEF2FF", fg="#3730A3",
-                 padx=12, pady=8).grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        self._label(lower, "Current Claim", anchor="w").grid(row=1, column=0, sticky="ew", pady=(0, 5))
-        tk.Label(lower, textvariable=self.current_claim_var, font=("Segoe UI", 12),
-                 bg=self.SURFACE, fg=self.PRIMARY, anchor="w", justify="left",
-                 wraplength=650, padx=12, pady=14).grid(row=2, column=0, sticky="new")
+        try:
+            if self.output_records:
+                self.export_results([self.output_records[key] for key in sorted(self.output_records)])
+        except (OSError, ValueError) as error:
+            messagebox.showerror(APP_NAME, f"Could not save to the selected output folder: {error}", parent=self)
+            return
+        self.progress_status.set("Output folder selected. Reports will be saved here.")
 
     def _choose_input(self):
         if self._search_running:
@@ -161,6 +126,7 @@ class ClaimCheckerApp(SearchAutomationMixin, tk.Tk):
             raise ValueError("The selected input file does not exist.")
         self.input_path = path
         self.input_label.set(str(path))
+        self.output_folder_label.set(str(self.output_dir or path.parent / f"{path.stem} - Claims Output"))
         self.output_path = None
         self._update_output_buttons()
         self.current_claim_var.set("Input selected; Cigna input mapping pending")
@@ -168,7 +134,7 @@ class ClaimCheckerApp(SearchAutomationMixin, tk.Tk):
 
     def _current_settings(self, search_url=None, dashboard_url=None):
         try:
-            batch = int(self.batch_size.get())
+            batch = int(self.batch_size.get()) if self.batch_size.get().strip() else None
         except ValueError:
             raise ValueError("Claims per batch must be a number between 1 and 1000.") from None
         settings = PortalSettings(
@@ -261,13 +227,16 @@ class ClaimCheckerApp(SearchAutomationMixin, tk.Tk):
         """Accept normalized output rows from the future Cigna adapter."""
         if self.input_path is None:
             raise ValueError("Select an input before exporting results.")
-        self.output_path = write_claims_workbook(self.input_path, rows=rows)
+        self.output_path = write_claims_workbook(self.input_path, rows=rows, output_dir=self.output_dir)
         self._update_output_buttons()
         return self.output_path
 
     def _update_output_buttons(self):
         state = "normal" if self.output_path and self.output_path.is_file() else "disabled"
         self.output_file_button.configure(state=state)
+        self.output_folder_button.configure(state=state)
+        if self.output_path:
+            self.output_folder_label.set(str(self.output_path.parent))
 
     def _open_path(self, path):
         if path is None or not path.exists():

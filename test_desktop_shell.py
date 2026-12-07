@@ -14,6 +14,24 @@ from unittest.mock import MagicMock
 
 
 class DesktopShellTests(unittest.TestCase):
+    def test_output_folder_browse_exports_saved_rows_and_preserves_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.csv"
+            source.write_text("synthetic", encoding="utf-8")
+            selected = Path(directory) / "reports"
+            selected.mkdir()
+            self.app._select_input_shell(source)
+            self.app.output_records = {1: {"Sr #": 1, "PatientName": "Test"}}
+            with patch("main.filedialog.askdirectory", return_value=str(selected)):
+                self.app._choose_output_folder()
+            self.assertEqual(self.app.output_path.parent, selected)
+            self.assertTrue(self.app.output_path.is_file())
+            self.app._select_input_shell(source)
+            self.assertEqual(self.app.output_folder_label.get(), str(selected))
+            with patch("main.filedialog.askdirectory", return_value=""):
+                self.app._choose_output_folder()
+            self.assertEqual(self.app.output_dir, selected)
+
     def setUp(self):
         # Dispose old Tk objects on their owning thread before any worker runs.
         gc.collect()
@@ -36,6 +54,7 @@ class DesktopShellTests(unittest.TestCase):
         self.assertIn('Row by row', self.app.processing_hint.get())
 
     def test_start_uses_validated_report_instead_of_display_variables(self):
+        self.app.batch_size.set("10")
         visit = PatientSearch("Test Person", "Test", "Person", "U00000101", 2,
                               service_date_from=date(2026, 1, 1), service_date_to=date(2026, 1, 1))
         self.app.report = AlayaCareReport((visit,), 1, "Claims")
@@ -48,6 +67,17 @@ class DesktopShellTests(unittest.TestCase):
         self.app._search_running = False
         error.assert_not_called()
         self.assertEqual(worker.call_args.kwargs["args"][1], [visit])
+        self.assertEqual(worker.call_args.kwargs["kwargs"], {"output_dir": self.app.output_dir, "batch_limit": 10})
+
+    def test_blank_batch_means_all_and_batch_completion_allows_continue(self):
+        self.app.batch_size.set("")
+        self.assertIsNone(self.app._current_settings().batch_size)
+        visit = PatientSearch("Test Person", "Test", "Person", "000123", 2)
+        self.app.report = AlayaCareReport((visit, visit), 2, "Claims")
+        self.app.patient_index = 1
+        self.app._finish_search("finished", None)
+        self.assertEqual(str(self.app.start_button["state"]), "normal")
+        self.assertIn("next batch", self.app.progress_status.get())
 
     def test_invalid_new_report_clears_previous_patient_display(self):
         self.app.first_name.set("Previous patient")

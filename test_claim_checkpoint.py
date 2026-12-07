@@ -12,6 +12,24 @@ from kantime_engine.cancellation import CancellationToken
 
 
 class ClaimCheckpointTests(unittest.TestCase):
+    def test_batch_limit_and_blank_all(self):
+        visits = [PatientSearch("Test Person", "Test", "Person", "000123", index + 2,
+            service_date_from=date(2026, 1, index + 1), service_date_to=date(2026, 1, index + 1))
+            for index in range(3)]
+        for limit, expected in ((1, 1), (None, 3)):
+            with self.subTest(limit=limit):
+                session = MagicMock()
+                session.attach.return_value.url = "https://cignaforhcp.cigna.com/app/claim/search"
+                events = queue.Queue()
+                with patch("cigna_search.submit_patient_search"), patch("cigna_search.process_visit",
+                    side_effect=lambda page, patient, index, cancel, **kwargs:
+                        {"Sr #": index + 1, "AutomationStatus": "Done"}) as process:
+                    run_patient_searches(session, visits, 0, CancellationToken(), events,
+                                         pause_seconds=0, batch_limit=limit)
+                self.assertEqual(process.call_count, expected)
+                self.assertEqual(sum(e[0] == "submitted" for e in events.queue), expected)
+                self.assertEqual(list(events.queue)[-1][0], "finished")
+
     def test_failure_saves_partial_output_and_retry_replaces_error_row(self):
         visits = [PatientSearch("Test Person", "Test", "Person", "000123", index + 2,
             service_date_from=date(2026, 1, index + 1), service_date_to=date(2026, 1, index + 1),

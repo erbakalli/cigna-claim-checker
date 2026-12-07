@@ -9,6 +9,15 @@ from output_writer import CLAIM_OUTPUT_COLUMNS, write_claims_workbook
 
 
 class ClaimsWorkbookTests(unittest.TestCase):
+    def test_custom_output_folder_is_used_directly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.xlsx"
+            selected = Path(directory) / "selected"
+            output = write_claims_workbook(source, rows=[{"PatientName": "Test"}], output_dir=selected)
+            self.assertEqual(output, selected / "input - Claims.xlsx")
+            self.assertTrue(output.is_file())
+            self.assertFalse((source.parent / "input - Claims Output").exists())
+
     def test_invalid_xml_characters_are_removed_without_changing_identifiers(self):
         with tempfile.TemporaryDirectory() as directory:
             path = write_claims_workbook(Path(directory) / "input.xlsx", rows=[{
