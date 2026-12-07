@@ -18,3 +18,8 @@ vendor/kantime-engine/build/
 .env.*
 **/profiles/
 **/portal-profile.json
+
+# Windows release artifacts
+/build/
+/dist/
+/*.spec

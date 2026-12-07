@@ -255,7 +255,11 @@ def run_application(argv=None, app_logger=None):
     import argparse
     parser = argparse.ArgumentParser(description="Cigna Claim Checker")
     parser.add_argument("--input", type=Path, help="Open a Collection Transformer, AlayaCare or Kantime report on startup")
+    parser.add_argument("--self-test", type=Path, metavar="REPORT", help="Check the packaged app with synthetic data and write a JSON report")
     arguments = parser.parse_args(argv)
+    if arguments.self_test:
+        from packaging_check import run_check
+        raise SystemExit(run_check(arguments.self_test))
     app = ClaimCheckerApp()
     app._app_logger = app_logger
     if app_logger:

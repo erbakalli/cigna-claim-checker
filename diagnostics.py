@@ -7,7 +7,7 @@ from kantime_engine.output import OutputLayout
 
 
 ACTIVE_LOGGER = contextvars.ContextVar("cigna_execution_logger", default=None)
-LOCAL_ROOT = Path(__file__).resolve().parent / ".local"
+from runtime_paths import LOCAL_ROOT
 
 
 def new_logger(source=None, root=None, variant_id="alaya"):

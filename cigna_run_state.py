@@ -10,7 +10,7 @@ from kantime_engine.paths import ApplicationPaths
 from kantime_engine.run_store import RunStore
 
 
-LOCAL_ROOT = Path(__file__).resolve().parent / ".local"
+from runtime_paths import LOCAL_ROOT
 SCHEMA = "cigna-alaya-details-output-v2-validated"
 KANTIME_SCHEMA = "cigna-kantime-dob-mbi-output-v2-actual-dates"
 TRANSFORMER_SCHEMA = "cigna-collection-transformer-v4-output-v2-actual-dates"

@@ -33,7 +33,8 @@ def launch(argv=None):
                 log_exception(logger, "startup.failed", error, "Application could not start")
             else:
                 import traceback
-                folder = Path(__file__).resolve().parent / ".local" / "diagnostics" / "Logs"
+                from runtime_paths import LOCAL_ROOT
+                folder = LOCAL_ROOT / "diagnostics" / "Logs"
                 folder.mkdir(parents=True, exist_ok=True)
                 # Stack frames only: exclude exception text that may contain data.
                 frames = "".join(traceback.format_tb(error.__traceback__))
@@ -44,7 +45,8 @@ def launch(argv=None):
             from tkinter import messagebox
             root = tk.Tk()
             root.withdraw()
-            messagebox.showerror("Cigna Claim Checker", f"The application could not start ({type(error).__name__}).\nCheck .local/diagnostics/Logs. If Cigna Claim Checker is already open, use its existing window.", parent=root)
+            from runtime_paths import LOCAL_ROOT
+            messagebox.showerror("Cigna Claim Checker", f"The application could not start ({type(error).__name__}).\nCheck {LOCAL_ROOT / 'diagnostics' / 'Logs'}. If Cigna Claim Checker is already open, use its existing window.", parent=root)
             root.destroy()
     finally:
         sys.excepthook, threading.excepthook = old_sys_hook, old_thread_hook

@@ -10,7 +10,7 @@ from kantime_engine.cancellation import CancellationToken
 from kantime_engine.paths import ApplicationPaths
 
 PROJECT_DIR = Path(__file__).resolve().parent
-LOCAL_DIR = PROJECT_DIR / ".local"
+from runtime_paths import LOCAL_ROOT as LOCAL_DIR
 SETTINGS_PATH = LOCAL_DIR / "settings.json"
 BROWSER_MODES = ("Separate automation window", "Use my open Edge")
 PROCESSING_MODES = ('Row by row',)

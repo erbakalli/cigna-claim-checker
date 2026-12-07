@@ -10,6 +10,42 @@ The system is designed around reliability, data integrity, execution recovery, a
 
 ## Key Features
 
+### Windows executable and SharePoint distribution
+
+The portable Windows release is `Cigna Claim Checker v1.0.0.exe`. Recipients need
+Microsoft Edge, but do not need Python. Download the executable from SharePoint
+and run it locally; sign in to Cigna and complete MFA in the automation window.
+
+Build from the project folder on Windows:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\build_windows.ps1
+```
+
+The executable is written to `dist\Cigna Claim Checker v1.0.0.exe`. To verify the
+bundle using synthetic data without contacting Cigna:
+
+```powershell
+Start-Process -FilePath '.\dist\Cigna Claim Checker v1.0.0.exe' -ArgumentList '--self-test .local/release-check.json' -Wait
+Get-Content .local\release-check.json
+```
+
+The report must say `"status": "passed"`. Also test the release on a second Windows
+computer before distributing it. Upload the EXE to the intended SharePoint folder
+using **Upload > Files**. SharePoint distributes the file; it does not run the app.
+Organization policies may require IT approval or code signing before execution.
+
+Packaged releases keep settings, encrypted progress and browser state in
+`%LOCALAPPDATA%\Cigna Claim Checker`, independently of the EXE's name or location.
+Source runs continue to use the project's `.local` directory. Existing source-run
+progress is not automatically migrated to the packaged release. Input and output
+workbooks stay in their selected locations. Private reports, login state and
+databases are not included in the executable. Build output is ignored by Git;
+the build script and application code are versioned.
+
+### Application features
+
 - Automated browser interaction using Python and Playwright
 - AlayaCare and KanTime integration
 - Collection Transformer v4.0.0 compatibility
